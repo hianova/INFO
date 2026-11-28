@@ -53,7 +53,7 @@ Measured on real C17/Python/Markdown corpora, analytical depth-2 FSMX Markov sou
 - [`src/info_cert.h`](src/info_cert.h) & [`src/info_cli.c`](src/info_cli.c): Zero-heap, zero-`leanshared` host CLI (`build/info`), `19`-suite `selftest` (`T1..T19`), automatic `> 4 MiB` / `--stream` `"INF2"` streaming, and live `.lean` / `"FIR1"` certificate emitter.
 - [`oracles/verify_info_oracle.py`](oracles/verify_info_oracle.py): Gate 5 independent exact-rational oracle (`7/7` `info_decomp` SHA-256 checks incl. `"INF2"` streaming + all `4` classifiers + `5/5` live `lean -DwarningAsError=true` & `leanchecker` cert replays + α-MDL invariance checks across `c`/`lean`/`py`/`expr`).
 - [`tools/info_sabotage_check.py`](tools/info_sabotage_check.py): Gate 6 parallel `45`-mutant single-fault C17 verification suite across `15` categories (`45/45 = 100.0%` killed), delegating to `../FLOW/sdk/tools/flow_sabotage_runner.py`.
-- [`tools/info_ecosystem_audit.py`](tools/info_ecosystem_audit.py), [`tools/lean_expr_export.lean`](tools/lean_expr_export.lean), [`tools/info_lean_distill.py`](tools/info_lean_distill.py), [`tools/info_proof_codec.py`](tools/info_proof_codec.py): Cross-repository structural MDL auditor, Lean 4 kernel Proof-DAG distiller, lossless chunked `.infp` v1/v2 Proof-DAG codec (`pack` / `unpack` / `bench`), and target-`.olean`-free kernel re-typechecker (`verify-dag`).
+- [`tools/info_ecosystem_audit.py`](tools/info_ecosystem_audit.py), [`tools/info_history_audit.py`](tools/info_history_audit.py), [`tools/lean_expr_export.lean`](tools/lean_expr_export.lean), [`tools/info_lean_distill.py`](tools/info_lean_distill.py), [`tools/info_proof_codec.py`](tools/info_proof_codec.py): Cross-repository (spatial) and Git-history (temporal) structural MDL & orphaned-invariant auditors, Lean 4 kernel Proof-DAG distiller, lossless chunked `.infp` v1/v2 Proof-DAG codec (`pack` / `unpack` / `bench`), and target-`.olean`-free kernel re-typechecker (`verify-dag`).
 
 ## Build, 8-Gate Verification & CLI
 
@@ -75,6 +75,8 @@ Standalone CLI & verification examples:
 ./build/info eval-mdl-group [--alpha] [--lang raw|c|lean|py|expr] [--shared <m>] [--out-json build/mdl_grp.json] <f1> ...
 ./build/info causal-mdl <x> <y> [--out-json build/mdl.json]
 python3 tools/info_ecosystem_audit.py --roots ../FLOW ../ELE ../CHEM ../QUA ../ECON ../PHY ../SOUND .
+python3 tools/info_history_audit.py audit --repo .
+python3 tools/info_history_audit.py orphans --repo . --top 10
 python3 tools/info_lean_distill.py --module Info.Theory --lean-path build/lean
 LEAN_PATH=build/lean lean --run tools/lean_expr_export.lean export-dag --with-internal-deps Info.Causal Info.Causal build/causal_dag.json build/lean
 python3 tools/info_proof_codec.py bench build/causal_dag.json --version 2
