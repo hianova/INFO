@@ -1922,17 +1922,19 @@ int64_t info_krawtchouk_int(uint32_t n, uint32_t k, uint32_t x) {
         return 0;
     }
     int64_t binom[21][21];
-    for (uint32_t i = 0U; i <= n; i++) {
+    uint64_t n64 = (uint64_t)n;
+    for (uint64_t i = UINT64_C(0); i <= n64; i++) {
         binom[i][0] = 1;
-        for (uint32_t j = 1U; j <= i; j++) {
+        for (uint64_t j = UINT64_C(1); j <= i; j++) {
             binom[i][j] = (j == i) ? 1 : (binom[i - 1U][j - 1U] + binom[i - 1U][j]);
         }
     }
-    uint64_t nx = (uint64_t)n - (uint64_t)x;
+    uint64_t nx = n64 - (uint64_t)x;
+    uint64_t k64 = (uint64_t)k;
     int64_t sum = 0;
-    for (uint32_t j = 0U; j <= k; j++) {
-        uint64_t kj = (uint64_t)k - (uint64_t)j;
-        if (j <= x && kj <= nx) {
+    for (uint64_t j = UINT64_C(0); j <= k64; j++) {
+        uint64_t kj = k64 - j;
+        if (j <= (uint64_t)x && kj <= nx) {
             int64_t term = binom[x][j] * binom[nx][kj];
             if ((j & 1U) != 0U) {
                 sum -= term;
@@ -1946,29 +1948,43 @@ int64_t info_krawtchouk_int(uint32_t n, uint32_t k, uint32_t x) {
 
 bool info_verify_delsarte_dual(uint32_t n, uint32_t d, uint64_t claimed_num, uint64_t claimed_den,
                                const int64_t *y_pos) {
-    if (n == 0U || n > 16U || d < 1U || d > n || y_pos == NULL) {
+    if (n == 0U) {
+        return false;
+    }
+    if (n > 16U) {
+        return false;
+    }
+    if (d == 0U) {
+        return false;
+    }
+    if (d > n) {
+        return false;
+    }
+    if (y_pos == NULL) {
         return false;
     }
     int64_t c0 = y_pos[0];
     if (c0 <= 0) {
         return false;
     }
-    for (uint32_t k = 1U; k <= n; k++) {
+    uint64_t n64 = (uint64_t)n;
+    uint64_t d64 = (uint64_t)d;
+    for (uint64_t k = UINT64_C(1); k <= n64; k++) {
         if (y_pos[k] < 0) {
             return false;
         }
     }
     int64_t lam0 = c0;
-    for (uint32_t k = 1U; k <= n; k++) {
-        lam0 += y_pos[k] * info_krawtchouk_int(n, k, 0U);
+    for (uint64_t k = UINT64_C(1); k <= n64; k++) {
+        lam0 += y_pos[k] * info_krawtchouk_int(n, (uint32_t)k, 0U);
     }
     if (lam0 <= 0) {
         return false;
     }
-    for (uint32_t j = d; j <= n; j++) {
+    for (uint64_t j = d64; j <= n64; j++) {
         int64_t lamj = c0;
-        for (uint32_t k = 1U; k <= n; k++) {
-            lamj += y_pos[k] * info_krawtchouk_int(n, k, j);
+        for (uint64_t k = UINT64_C(1); k <= n64; k++) {
+            lamj += y_pos[k] * info_krawtchouk_int(n, (uint32_t)k, (uint32_t)j);
         }
         if (lamj > 0) {
             return false;
