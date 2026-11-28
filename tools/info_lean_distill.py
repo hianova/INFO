@@ -42,7 +42,7 @@ def find_lean_bin() -> Path:
     home_p = Path.home() / ".elan" / "bin" / "lean"
     if home_p.exists():
         return home_p
-    return Path("/Users/kuangtalin/.elan/bin/lean")
+    return Path.home() / ".elan" / "bin" / "lean"
 
 
 def run_cmd(cmd: Sequence[str], cwd: Path = ROOT, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:

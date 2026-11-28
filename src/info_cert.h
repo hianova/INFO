@@ -9,34 +9,6 @@
 
 typedef flow_ir_builder_ws_t info_cert_ws_t;
 
-static inline uint32_t info_cert_emit_const(flow_ir_prog_t *p, uint16_t width, uint64_t val,
-                                            const char *name) {
-    return flow_ir_emit_const(p, width, val, name);
-}
-
-static inline uint32_t info_cert_emit_op1(flow_ir_prog_t *p, uint16_t kind, uint16_t width,
-                                          uint32_t in0, uint64_t p0, const char *name) {
-    return flow_ir_emit_op1(p, kind, width, in0, p0, name);
-}
-
-static inline uint32_t info_cert_emit_op2(flow_ir_prog_t *p, uint16_t kind, uint16_t width,
-                                          uint32_t lhs, uint32_t rhs, const char *name) {
-    return flow_ir_emit_op2(p, kind, width, lhs, rhs, name);
-}
-
-static inline uint32_t info_cert_emit_sel(flow_ir_prog_t *p, uint16_t width, uint32_t sel,
-                                          uint32_t vf, uint32_t vt, const char *name) {
-    return flow_ir_emit_sel(p, width, sel, vf, vt, name);
-}
-
-static inline void info_cert_init_prog(info_cert_ws_t *ws, const char *name) {
-    flow_ir_builder_init(ws, name);
-}
-
-static inline bool info_cert_seal_and_write_fir(info_cert_ws_t *ws, const char *out_fir_path) {
-    return flow_ir_builder_seal_and_write(ws, out_fir_path);
-}
-
 /* ============================================================================
  * 1. Hunt: `alg-blindspot` (.lean, .fir, .json)
  * ============================================================================ */
@@ -75,7 +47,7 @@ static inline bool info_cert_emit_alg_fir(const info_hunt_alg_t *w, const char *
     if (w == NULL || ws == NULL) {
         return false;
     }
-    info_cert_init_prog(ws, "info_lfsr16_step");
+    flow_ir_builder_init(ws, "info_lfsr16_step");
     flow_ir_prog_t *p = &ws->ir_prog;
     p->num_inputs = 1U;
     p->inputs[0] = 0U;
@@ -84,28 +56,28 @@ static inline bool info_cert_emit_alg_fir(const info_hunt_alg_t *w, const char *
     (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "state16");
     p->num_vals = 1U;
 
-    uint32_t m1 = info_cert_emit_const(p, 16U, UINT64_C(1), "m1");
-    uint32_t c1 = info_cert_emit_const(p, 16U, UINT64_C(1), "c1");
-    uint32_t c2 = info_cert_emit_const(p, 16U, UINT64_C(2), "c2");
-    uint32_t c3 = info_cert_emit_const(p, 16U, UINT64_C(3), "c3");
-    uint32_t c5 = info_cert_emit_const(p, 16U, UINT64_C(5), "c5");
-    uint32_t c15 = info_cert_emit_const(p, 16U, UINT64_C(15), "c15");
-    uint32_t s1 = info_cert_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c1, "s1");
-    uint32_t s2 = info_cert_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c2, "s2");
-    uint32_t s3 = info_cert_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c3, "s3");
-    uint32_t s5 = info_cert_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c5, "s5");
-    uint32_t x02 = info_cert_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, 0U, s2, "x02");
-    uint32_t x35 = info_cert_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s3, s5, "x35");
-    uint32_t xall = info_cert_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, x02, x35, "xall");
-    uint32_t nbit = info_cert_emit_op2(p, FLOW_IR_OP_AND_VEC, 16U, xall, m1, "nbit");
-    uint32_t top = info_cert_emit_op2(p, FLOW_IR_OP_SHL_VAR, 16U, nbit, c15, "top");
-    uint32_t out_s = info_cert_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s1, top, "next16");
+    uint32_t m1 = flow_ir_emit_const(p, 16U, UINT64_C(1), "m1");
+    uint32_t c1 = flow_ir_emit_const(p, 16U, UINT64_C(1), "c1");
+    uint32_t c2 = flow_ir_emit_const(p, 16U, UINT64_C(2), "c2");
+    uint32_t c3 = flow_ir_emit_const(p, 16U, UINT64_C(3), "c3");
+    uint32_t c5 = flow_ir_emit_const(p, 16U, UINT64_C(5), "c5");
+    uint32_t c15 = flow_ir_emit_const(p, 16U, UINT64_C(15), "c15");
+    uint32_t s1 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c1, "s1");
+    uint32_t s2 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c2, "s2");
+    uint32_t s3 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c3, "s3");
+    uint32_t s5 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c5, "s5");
+    uint32_t x02 = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, 0U, s2, "x02");
+    uint32_t x35 = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s3, s5, "x35");
+    uint32_t xall = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, x02, x35, "xall");
+    uint32_t nbit = flow_ir_emit_op2(p, FLOW_IR_OP_AND_VEC, 16U, xall, m1, "nbit");
+    uint32_t top = flow_ir_emit_op2(p, FLOW_IR_OP_SHL_VAR, 16U, nbit, c15, "top");
+    uint32_t out_s = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s1, top, "next16");
     if (out_s == UINT32_MAX) {
         return false;
     }
     p->num_outputs = 1U;
     p->outputs[0] = out_s;
-    if (!info_cert_seal_and_write_fir(ws, out_fir_path)) {
+    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
         return false;
     }
     bool match = true;
@@ -189,7 +161,7 @@ static inline bool info_cert_emit_ctw_fir(const info_hunt_ctw_t *w, const char *
     if (w == NULL || ws == NULL) {
         return false;
     }
-    info_cert_init_prog(ws, "info_ctw_switch_sel");
+    flow_ir_builder_init(ws, "info_ctw_switch_sel");
     flow_ir_prog_t *p = &ws->ir_prog;
     p->num_inputs = 3U;
     p->inputs[0] = 0U;
@@ -203,13 +175,13 @@ static inline bool info_cert_emit_ctw_fir(const info_hunt_ctw_t *w, const char *
     (void)snprintf(p->vals[2].name, sizeof(p->vals[2].name), "regime1_p");
     p->num_vals = 3U;
 
-    uint32_t chosen = info_cert_emit_sel(p, 8U, 0U, 1U, 2U, "p_active");
+    uint32_t chosen = flow_ir_emit_sel(p, 8U, 0U, 1U, 2U, "p_active");
     if (chosen == UINT32_MAX) {
         return false;
     }
     p->num_outputs = 1U;
     p->outputs[0] = chosen;
-    if (!info_cert_seal_and_write_fir(ws, out_fir_path)) {
+    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
         return false;
     }
     bool match = true;
@@ -318,7 +290,7 @@ static inline bool info_cert_emit_delsarte_fir(const info_hunt_delsarte_t *w,
     if (w == NULL || ws == NULL) {
         return false;
     }
-    info_cert_init_prog(ws, "info_code_xor_dist");
+    flow_ir_builder_init(ws, "info_code_xor_dist");
     flow_ir_prog_t *p = &ws->ir_prog;
     p->num_inputs = 2U;
     p->inputs[0] = 0U;
@@ -329,13 +301,13 @@ static inline bool info_cert_emit_delsarte_fir(const info_hunt_delsarte_t *w,
     (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "cw_b");
     p->num_vals = 2U;
 
-    uint32_t diff = info_cert_emit_op2(p, FLOW_IR_OP_XOR_VEC, 7U, 0U, 1U, "syndrome");
+    uint32_t diff = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 7U, 0U, 1U, "syndrome");
     if (diff == UINT32_MAX) {
         return false;
     }
     p->num_outputs = 1U;
     p->outputs[0] = diff;
-    if (!info_cert_seal_and_write_fir(ws, out_fir_path)) {
+    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
         return false;
     }
     bool match = true;
@@ -422,7 +394,7 @@ static inline bool info_cert_emit_bp_fir(const info_hunt_bp_t *w, const char *ou
     if (w == NULL || ws == NULL) {
         return false;
     }
-    info_cert_init_prog(ws, "info_bp_natural_mux");
+    flow_ir_builder_init(ws, "info_bp_natural_mux");
     flow_ir_prog_t *p = &ws->ir_prog;
     p->num_inputs = 3U;
     p->inputs[0] = 0U;
@@ -436,13 +408,13 @@ static inline bool info_cert_emit_bp_fir(const info_hunt_bp_t *w, const char *ou
     (void)snprintf(p->vals[2].name, sizeof(p->vals[2].name), "bp_hi_u16");
     p->num_vals = 3U;
 
-    uint32_t out_b = info_cert_emit_sel(p, 16U, 0U, 1U, 2U, "bp_bound");
+    uint32_t out_b = flow_ir_emit_sel(p, 16U, 0U, 1U, 2U, "bp_bound");
     if (out_b == UINT32_MAX) {
         return false;
     }
     p->num_outputs = 1U;
     p->outputs[0] = out_b;
-    if (!info_cert_seal_and_write_fir(ws, out_fir_path)) {
+    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
         return false;
     }
     bool match = true;
@@ -526,7 +498,7 @@ static inline bool info_cert_emit_causal_mdl_fir(const info_hunt_causal_mdl_t *w
     if (w == NULL || ws == NULL) {
         return false;
     }
-    info_cert_init_prog(ws, "info_causal_mdl_cmp");
+    flow_ir_builder_init(ws, "info_causal_mdl_cmp");
     flow_ir_prog_t *p = &ws->ir_prog;
     p->num_inputs = 2U;
     p->inputs[0] = 0U;
@@ -537,15 +509,15 @@ static inline bool info_cert_emit_causal_mdl_fir(const info_hunt_causal_mdl_t *w
     (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "l_yx_q12");
     p->num_vals = 2U;
 
-    uint32_t sh32 = info_cert_emit_const(p, 8U, UINT64_C(32), "sh32");
-    uint32_t diff33 = info_cert_emit_op2(p, FLOW_IR_OP_SUB, 33U, 0U, 1U, "diff33");
-    uint32_t d = info_cert_emit_op2(p, FLOW_IR_OP_SHR_VAR, 1U, diff33, sh32, "dir_x_to_y");
+    uint32_t sh32 = flow_ir_emit_const(p, 8U, UINT64_C(32), "sh32");
+    uint32_t diff33 = flow_ir_emit_op2(p, FLOW_IR_OP_SUB, 33U, 0U, 1U, "diff33");
+    uint32_t d = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 1U, diff33, sh32, "dir_x_to_y");
     if (d == UINT32_MAX) {
         return false;
     }
     p->num_outputs = 1U;
     p->outputs[0] = d;
-    if (!info_cert_seal_and_write_fir(ws, out_fir_path)) {
+    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
         return false;
     }
     uint64_t inv[2] = {w->lxy_total_q12 & UINT64_C(0xFFFFFFFF),
