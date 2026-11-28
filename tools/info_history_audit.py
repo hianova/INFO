@@ -627,16 +627,19 @@ def run_selftest(info_bin: Path, no_cache: bool) -> int:
             "}\n"
         )
         c_v2_struct = (
-            "static inline int step_alpha(int foo_x, int bar_y) {\n"
-            "    int total = foo_x * 3 + bar_y;\n"
-            "    for (int k = 0; k < 8; ++k) {\n"
-            "        total ^= (k * 17) + foo_x;\n"
-            "        total += (bar_y & 255) ^ (k * 31);\n"
-            "        total = (total << 3) ^ (total >> 5);\n"
-            "        total ^= (total * 13) + 0x5A;\n"
+            c_v1_renamed
+            + "\nstatic inline uint32_t matrix_checksum(const uint32_t *m, size_t rows, size_t cols) {\n"
+            "    uint32_t h = 0x811C9DC5U;\n"
+            "    for (size_t r = 0; r < rows; ++r) {\n"
+            "        uint32_t row_acc = 0U;\n"
+            "        for (size_t c = 0; c < cols; ++c) {\n"
+            "            uint32_t v = m[r * cols + c];\n"
+            "            row_acc = (row_acc << 5) ^ (row_acc >> 2) ^ (v * 0x9E3779B1U);\n"
+            "        }\n"
+            "        h = (h ^ row_acc) * 0x01000193U;\n"
+            "        if ((h & 1U) != 0U) { h ^= 0xA5A55A5AU; }\n"
             "    }\n"
-            "    if (total < 0) { total = -total; }\n"
-            "    return (total & 0xFFFF) + foo_x - bar_y;\n"
+            "    return h;\n"
             "}\n"
         )
         boilerplate_old = "// filler line\n" * 40 + "int trivial_blob = 1;\n"
