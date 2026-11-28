@@ -57,18 +57,7 @@ static bool info_has_flag(int argc, char **argv, int start, const char *flag) {
 }
 
 static bool info_read_file(const char *path, uint8_t *dst, size_t cap, size_t *out_len) {
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL) {
-        return false;
-    }
-    size_t n = fread(dst, 1U, cap, fp);
-    int extra = fgetc(fp);
-    (void)fclose(fp);
-    if (extra != EOF) {
-        return false;
-    }
-    *out_len = n;
-    return true;
+    return flow_ir_read_bytes_file(path, dst, cap, out_len);
 }
 
 static bool info_write_file(const char *path, const uint8_t *src, size_t len) {
