@@ -43,7 +43,7 @@ INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/
 
 C_SOURCES := include/info.h src/info_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
 
-.PHONY: all clean fmt verify-all verify experiments \
+.PHONY: all clean fmt setup unsetup verify-all verify experiments \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
 	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
 
@@ -198,6 +198,17 @@ verify: verify-all
 
 fmt:
 	$(CLANG_FORMAT) -i $(C_SOURCES)
+
+setup: $(BUILD)/info
+	@mkdir -p "$(HOME)/.local/bin"
+	@chmod +x tools/info_cli_wrapper.sh
+	@printf '#!/usr/bin/env bash\nexport INFO_HOME="%s"\nexec "%s/tools/info_cli_wrapper.sh" "$$@"\n' "$$(pwd)" "$$(pwd)" > "$(HOME)/.local/bin/info"
+	@chmod 755 "$(HOME)/.local/bin/info"
+	@echo "[INFO-SETUP] Installed unified CLI: $(HOME)/.local/bin/info"
+
+unsetup:
+	@rm -f "$(HOME)/.local/bin/info"
+	@echo "[INFO-SETUP] Removed $(HOME)/.local/bin/info"
 
 clean:
 	rm -rf $(BUILD)
