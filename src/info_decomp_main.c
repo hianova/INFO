@@ -1,6 +1,7 @@
 #include "info.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #define INFO_DECOMP_MAX_BYTES (4U * 1024U * 1024U)
 
@@ -102,6 +103,11 @@ static int decomp_inf2(FILE *fi, FILE *fo, const uint8_t magic_hdr[4]) {
 }
 
 int main(int argc, char **argv) {
+    bool is_help = (argc >= 2 && (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0));
+    if (is_help) {
+        (void)fprintf(stdout, "Usage: info_decomp <in.inf> <out>\n");
+        return 0;
+    }
     if (argc != 3) {
         (void)fprintf(stderr, "Usage: info_decomp <in.inf> <out>\n");
         return 1;

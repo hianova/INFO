@@ -883,8 +883,10 @@ static int info_cmd_eval_bpb(int argc, char **argv) {
             return 1;
         }
     }
-    printf("[eval-bpb] bytes=%llu bits_q12=%llu alg_hits=%llu spike_off=%llu\n",
-           (unsigned long long)ev.orig_bytes, (unsigned long long)ev.total_bits_q12,
+    double bpb =
+        (ev.orig_bytes > 0U) ? ((double)ev.total_bits_q12 / ((double)ev.orig_bytes * 4096.0)) : 0.0;
+    printf("[eval-bpb] bytes=%llu bits_q12=%llu bpb=%.4f alg_hits=%llu spike_off=%llu\n",
+           (unsigned long long)ev.orig_bytes, (unsigned long long)ev.total_bits_q12, bpb,
            (unsigned long long)ev.alg_hits, (unsigned long long)ev.spike_offset);
     return 0;
 }
@@ -1516,9 +1518,10 @@ static int info_cmd_eval_mdl_group(int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) {
+    bool is_help = (argc >= 2 && (info_cstr_eq(argv[1], "-h") || info_cstr_eq(argv[1], "--help")));
+    if (argc < 2 || is_help) {
         (void)fprintf(
-            stderr,
+            is_help ? stdout : stderr,
             "Usage:\n  info selftest\n  info compress <in> <out.inf> [--no-alg]\n"
             "  info decompress <in.inf> <out>\n  info eval-bpb <in> [--no-alg] [--out-json <p>]\n"
             "  info ncd <file_a> <file_b> [--out-json <p>]\n"
@@ -1530,7 +1533,7 @@ int main(int argc, char **argv) {
             "  info classify-<ctw|separation|delsarte|causal> [--out-json <p>]\n"
             "  info hunt <alg-blindspot|ctw-switch|delsarte-gap|balke-pearl|causal-mdl> "
             "[--seed <u64>] [--out-lean <p>] [--out-fir <p>] [--out-json <p>]\n");
-        return 1;
+        return is_help ? 0 : 1;
     }
     if (info_cstr_eq(argv[1], "selftest")) {
         return info_cmd_selftest();
