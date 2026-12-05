@@ -444,6 +444,26 @@ void info_inf2_parse_block_hdr(const uint8_t src[INFO_INF2_BLOCK_HDR], uint32_t 
 void info_put_u64_le_pub(uint8_t dst[8], uint64_t v);
 uint64_t info_get_u64_le_pub(const uint8_t src[8]);
 
+/* ============================================================================
+ * Fast-MDL (3-context ord0/ord1/ord2) & Reversible Numeric/Timeseries MDL
+ * ============================================================================ */
+
+#define INFO_NUM_DELTA_MAGIC UINT32_C(0x32444E49) /* "IND2" LE */
+#define INFO_NUM_DELTA_HDR   UINT32_C(16)         /* magic[4], flags[4], n_elems[8] */
+
+typedef struct {
+    uint64_t orig_bytes;
+    uint64_t total_bits_q12;
+    uint64_t payload_fnv;
+} info_fast_mdl_t;
+
+void info_eval_fast_mdl(info_codec_ws_t *ws, const uint8_t *src, size_t len, info_fast_mdl_t *out);
+
+size_t info_numeric_delta_encode(const int64_t *vals, size_t n, uint8_t *dst, size_t dst_cap);
+size_t info_numeric_delta_decode(const uint8_t *src, size_t src_len, int64_t *dst, size_t dst_cap);
+void info_eval_numeric_mdl(info_codec_ws_t *ws, const int64_t *vals, size_t n, uint32_t fast_mode,
+                           uint8_t *scratch, size_t scratch_cap, info_stream_eval_t *out);
+
 #ifdef __cplusplus
 }
 #endif
