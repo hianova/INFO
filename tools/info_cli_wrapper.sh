@@ -13,6 +13,7 @@ High-Level Ecosystem & Code Audit (Python):
   info history [opts]               Git history ΔMDL & artifact drift audit
   info sabotage [opts]              45-mutant single-fault Ring-0 integrity check
   info distill [opts]               Lean proof distillation & MDL benchmark
+  info infp-bench [opts]            Fleet-wide .infp v2 Proof-DAG transport benchmark
 
 Fast Pure-GPR Ring-0 Core (C17):
   info selftest                     Run 19-suite built-in Ring-0 & cert self-tests
@@ -97,6 +98,10 @@ case "${1}" in
     distill)
         shift
         exec python3 "${INFO_HOME}/tools/info_lean_distill.py" "$@"
+        ;;
+    infp-bench)
+        shift
+        exec python3 "${INFO_HOME}/tools/infp_transport_bench.py" "$@"
         ;;
     *)
         if [[ ! -x "$C_BIN" ]]; then
