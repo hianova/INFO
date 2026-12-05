@@ -462,4 +462,42 @@ theorem mdl_asymmetric_hierarchy (lA lB lBA lAB : Nat) (hChain : lA + lBA = lB +
     lBA < lAB ↔ lB < lA := by
   omega
 
+/-- Physical-Machine Accounting (No Free Gerrymandering): moving `k` bits from payload `P` into
+    a specialized machine `M'` (`lM' = lM + k`, saving at most `k` bits in `P'`) cannot lower the
+    two-part Hutter total `|M| + |P|`. -/
+theorem gerrymandering_no_free_lunch (lM lP k lM' lP' : Nat)
+    (hM : lM' = lM + k) (hP : lP ≤ lP' + k) :
+    lM + lP ≤ lM' + lP' := by
+  omega
+
+/-- Finite Pigeonhole No-Gerrymandering: for injective two-part descriptions `(machine, program)`,
+    no cheating decomposition `(M, p)` can beat `n` bits on all `2^n` strings simultaneously. -/
+theorem two_part_no_free_gerrymandering (n : Nat) (enc : BitVec n → List Bool × List Bool)
+    (hInj : Function.Injective (fun x => (enc x).1 ++ (enc x).2))
+    (hShort : ∀ x, (enc x).1.length + (enc x).2.length < n) : False :=
+  no_strict_all_compressor n (fun x => (enc x).1 ++ (enc x).2) hInj
+    (fun x => by
+      rw [List.length_append]
+      exact hShort x)
+
+/-- Levin Kt Physical-Resource Monotonicity: machine construction cost, payload length, and
+    log-time decode work are monotonically non-negative in `Kt = |M| + |p| + log2(t)`. -/
+theorem levin_kt_monotonicity (m1 p1 t1 m2 p2 t2 : Nat)
+    (hM : m1 ≤ m2) (hP : p1 ≤ p2) (hT : t1 ≤ t2) :
+    m1 + p1 + t1 ≤ m2 + p2 + t2 := by
+  omega
+
+/-- Physical Time-vs-Bit Tradeoff Dominance: a codec saving `save` bits in payload while inflating
+    `log2(decode_time)` by strictly more than `save` worsens total Levin `Kt` cost. -/
+theorem levin_kt_time_tradeoff_dominance (lM lP1 lP2 logT1 logT2 save : Nat)
+    (hSave : lP2 + save = lP1) (hSlow : logT1 + save < logT2) :
+    lM + lP1 + logT1 < lM + lP2 + logT2 := by
+  omega
+
+/-- Physical-Law Discovery MDL Breakeven: a candidate physical law `L` strictly beats the raw
+    reference complexity `cRaw` iff both residuals drop (`cRes < cRaw`) and `|L| < cRaw - cRes`. -/
+theorem physics_law_mdl_breakeven (cRaw lLaw cRes : Nat) :
+    lLaw + cRes < cRaw ↔ cRes < cRaw ∧ lLaw < cRaw - cRes := by
+  omega
+
 end Info.Coding
