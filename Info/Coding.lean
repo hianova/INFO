@@ -500,4 +500,679 @@ theorem physics_law_mdl_breakeven (cRaw lLaw cRes : Nat) :
     lLaw + cRes < cRaw ↔ cRes < cRaw ∧ lLaw < cRaw - cRes := by
   omega
 
+/-! ## Section 6: Constructive Finite Kraft Inequality & Prefix-Free MDL Additivity/Subadditivity -/
+
+/-- `u` is a prefix of `v` iff `u ++ suf = v` for some suffix `suf`. -/
+def isPrefix (u v : List Bool) : Prop :=
+  ∃ suf : List Bool, u ++ suf = v
+
+/-- Pairwise prefix-freeness of a finite codeword list (no distinct index is a prefix of another). -/
+def PairwisePrefixFree (cs : List (List Bool)) : Prop :=
+  ∀ i j (hi : i < cs.length) (hj : j < cs.length), i ≠ j → ¬ isPrefix cs[i] cs[j]
+
+/-- Integer-scaled Kraft sum `∑_{w ∈ cs} 2^(D - |w|)` for cutoff depth `D`. -/
+def kraftWeightedSum (D : Nat) (cs : List (List Bool)) : Nat :=
+  (cs.map (fun w => 2 ^ (D - w.length))).sum
+
+private theorem isPrefix_nil (v : List Bool) : isPrefix [] v :=
+  ⟨v, rfl⟩
+
+private theorem isPrefix_cons_iff (b1 b2 : Bool) (u v : List Bool) :
+    isPrefix (b1 :: u) (b2 :: v) ↔ b1 = b2 ∧ isPrefix u v := by
+  constructor
+  · rintro ⟨suf, h⟩
+    simp only [List.cons_append, List.cons.injEq] at h
+    exact ⟨h.1, ⟨suf, h.2⟩⟩
+  · rintro ⟨rfl, ⟨suf, rfl⟩⟩
+    exact ⟨suf, rfl⟩
+
+private theorem isPrefix_length_le {u v : List Bool} (h : isPrefix u v) : u.length ≤ v.length := by
+  obtain ⟨suf, rfl⟩ := h
+  simp
+
+private theorem pairwisePrefixFree_singleton_of_nil (cs : List (List Bool))
+    (hPF : PairwisePrefixFree cs) (hNil : [] ∈ cs) : cs.length ≤ 1 := by
+  by_cases hGt : 1 < cs.length
+  · obtain ⟨i, hi, hEq⟩ := List.mem_iff_getElem.mp hNil
+    have hj : (if i = 0 then 1 else 0) < cs.length := by split <;> omega
+    have hNe : i ≠ (if i = 0 then 1 else 0) := by split <;> omega
+    have hPfx : isPrefix cs[i] cs[if i = 0 then 1 else 0] := by
+      rw [hEq]
+      exact isPrefix_nil _
+    exact absurd hPfx (hPF i (if i = 0 then 1 else 0) hi hj hNe)
+  · omega
+
+private def stripBit (b : Bool) : List (List Bool) → List (List Bool)
+  | [] => []
+  | [] :: tl => stripBit b tl
+  | (c :: w) :: tl => if c = b then w :: stripBit b tl else stripBit b tl
+
+private theorem stripBit_mem_iff (b : Bool) (cs : List (List Bool)) (w : List Bool) :
+    w ∈ stripBit b cs ↔ (b :: w) ∈ cs := by
+  induction cs with
+  | nil => simp [stripBit]
+  | cons x tl ih =>
+    cases x with
+    | nil =>
+      simp only [stripBit, List.mem_cons]
+      constructor
+      · intro h; exact Or.inr (ih.mp h)
+      · rintro (h | h)
+        · cases h
+        · exact ih.mpr h
+    | cons c xs =>
+      simp only [stripBit]
+      by_cases hcb : c = b
+      · subst hcb
+        simp only [ite_true, List.mem_cons, List.cons.injEq, true_and, ih]
+      · simp only [hcb, ite_false, List.mem_cons, List.cons.injEq, ih]
+        constructor
+        · intro h; exact Or.inr h
+        · rintro (h | h)
+          · exact absurd h.1.symm hcb
+          · exact h
+
+private theorem stripBit_getElem_orig (b : Bool) :
+    ∀ (cs : List (List Bool)) (i : Nat) (hi : i < (stripBit b cs).length),
+      ∃ j : Nat, ∃ hj : j < cs.length, cs[j] = b :: (stripBit b cs)[i]
+  | [], i, hi => by simp [stripBit] at hi
+  | [] :: tl, i, hi => by
+    simp only [stripBit] at hi
+    obtain ⟨j, hj, hEq⟩ := stripBit_getElem_orig b tl i hi
+    exact ⟨j + 1, by simp; omega, hEq⟩
+  | (c :: xs) :: tl, i, hi => by
+    cases c <;> cases b
+    · simp only [stripBit, ite_true] at hi ⊢
+      cases i with
+      | zero => exact ⟨0, by simp, rfl⟩
+      | succ i' =>
+        obtain ⟨j, hj, hEq⟩ := stripBit_getElem_orig false tl i' (by simp at hi; omega)
+        exact ⟨j + 1, by simp; omega, hEq⟩
+    · simp only [stripBit, Bool.false_eq_true, ite_false] at hi ⊢
+      obtain ⟨j, hj, hEq⟩ := stripBit_getElem_orig true tl i hi
+      exact ⟨j + 1, by simp; omega, hEq⟩
+    · simp only [stripBit, Bool.true_eq_false, ite_false] at hi ⊢
+      obtain ⟨j, hj, hEq⟩ := stripBit_getElem_orig false tl i hi
+      exact ⟨j + 1, by simp; omega, hEq⟩
+    · simp only [stripBit, ite_true] at hi ⊢
+      cases i with
+      | zero => exact ⟨0, by simp, rfl⟩
+      | succ i' =>
+        obtain ⟨j, hj, hEq⟩ := stripBit_getElem_orig true tl i' (by simp at hi; omega)
+        exact ⟨j + 1, by simp; omega, hEq⟩
+
+private theorem stripBit_getElem_inj (b : Bool) :
+    ∀ (cs : List (List Bool)) (i1 i2 : Nat)
+      (h1 : i1 < (stripBit b cs).length) (h2 : i2 < (stripBit b cs).length),
+      i1 ≠ i2 →
+      ∃ j1 j2 : Nat, ∃ hj1 : j1 < cs.length, ∃ hj2 : j2 < cs.length,
+        j1 ≠ j2 ∧ cs[j1] = b :: (stripBit b cs)[i1] ∧ cs[j2] = b :: (stripBit b cs)[i2]
+  | [], i1, _, h1, _, _ => by simp [stripBit] at h1
+  | [] :: tl, i1, i2, h1, h2, hNe => by
+    simp only [stripBit] at h1 h2
+    obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ := stripBit_getElem_inj b tl i1 i2 h1 h2 hNe
+    exact ⟨j1 + 1, j2 + 1, by simp; omega, by simp; omega, by omega, hE1, hE2⟩
+  | (c :: xs) :: tl, i1, i2, h1, h2, hNe => by
+    cases c <;> cases b
+    · simp only [stripBit, ite_true] at h1 h2 ⊢
+      cases i1 with
+      | zero =>
+        cases i2 with
+        | zero => exact absurd rfl hNe
+        | succ i2' =>
+          obtain ⟨j2, hj2, hE2⟩ := stripBit_getElem_orig false tl i2' (by simp at h2; omega)
+          exact ⟨0, j2 + 1, by simp, by simp; omega, by omega, rfl, hE2⟩
+      | succ i1' =>
+        cases i2 with
+        | zero =>
+          obtain ⟨j1, hj1, hE1⟩ := stripBit_getElem_orig false tl i1' (by simp at h1; omega)
+          exact ⟨j1 + 1, 0, by simp; omega, by simp, by omega, hE1, rfl⟩
+        | succ i2' =>
+          obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ :=
+            stripBit_getElem_inj false tl i1' i2' (by simp at h1; omega) (by simp at h2; omega) (by omega)
+          exact ⟨j1 + 1, j2 + 1, by simp; omega, by simp; omega, by omega, hE1, hE2⟩
+    · simp only [stripBit, Bool.false_eq_true, ite_false] at h1 h2 ⊢
+      obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ := stripBit_getElem_inj true tl i1 i2 h1 h2 hNe
+      exact ⟨j1 + 1, j2 + 1, by simp; omega, by simp; omega, by omega, hE1, hE2⟩
+    · simp only [stripBit, Bool.true_eq_false, ite_false] at h1 h2 ⊢
+      obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ := stripBit_getElem_inj false tl i1 i2 h1 h2 hNe
+      exact ⟨j1 + 1, j2 + 1, by simp; omega, by simp; omega, by omega, hE1, hE2⟩
+    · simp only [stripBit, ite_true] at h1 h2 ⊢
+      cases i1 with
+      | zero =>
+        cases i2 with
+        | zero => exact absurd rfl hNe
+        | succ i2' =>
+          obtain ⟨j2, hj2, hE2⟩ := stripBit_getElem_orig true tl i2' (by simp at h2; omega)
+          exact ⟨0, j2 + 1, by simp, by simp; omega, by omega, rfl, hE2⟩
+      | succ i1' =>
+        cases i2 with
+        | zero =>
+          obtain ⟨j1, hj1, hE1⟩ := stripBit_getElem_orig true tl i1' (by simp at h1; omega)
+          exact ⟨j1 + 1, 0, by simp; omega, by simp, by omega, hE1, rfl⟩
+        | succ i2' =>
+          obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ :=
+            stripBit_getElem_inj true tl i1' i2' (by simp at h1; omega) (by simp at h2; omega) (by omega)
+          exact ⟨j1 + 1, j2 + 1, by simp; omega, by simp; omega, by omega, hE1, hE2⟩
+
+private theorem pairwisePrefixFree_stripBit (b : Bool) (cs : List (List Bool))
+    (hPF : PairwisePrefixFree cs) : PairwisePrefixFree (stripBit b cs) := by
+  intro i1 i2 hi1 hi2 hNe hPfx
+  obtain ⟨j1, j2, hj1, hj2, hJNe, hE1, hE2⟩ := stripBit_getElem_inj b cs i1 i2 hi1 hi2 hNe
+  have hBig : isPrefix cs[j1] cs[j2] := by
+    rw [hE1, hE2]
+    exact (isPrefix_cons_iff b b _ _).mpr ⟨rfl, hPfx⟩
+  exact hPF j1 j2 hj1 hj2 hJNe hBig
+
+private theorem kraftWeightedSum_split (D : Nat) (cs : List (List Bool))
+    (hNoNil : [] ∉ cs) (hLen : ∀ w ∈ cs, w.length ≤ D + 1) :
+    kraftWeightedSum (D + 1) cs =
+      kraftWeightedSum D (stripBit false cs) + kraftWeightedSum D (stripBit true cs) := by
+  induction cs with
+  | nil => simp [kraftWeightedSum, stripBit]
+  | cons w tl ih =>
+    have hWNotNil : w ≠ [] := fun h => hNoNil (h ▸ List.mem_cons_self)
+    have hTlNoNil : [] ∉ tl := fun h => hNoNil (List.mem_cons_of_mem w h)
+    have hTlLen : ∀ x ∈ tl, x.length ≤ D + 1 := fun x hx => hLen x (List.mem_cons_of_mem w hx)
+    have hIh := ih hTlNoNil hTlLen
+    cases w with
+    | nil => exact absurd rfl hWNotNil
+    | cons b ws =>
+      have hWL : ws.length + 1 ≤ D + 1 := by
+        simpa [List.length_cons] using hLen (b :: ws) List.mem_cons_self
+      have hExp : (D + 1) - (b :: ws).length = D - ws.length := by
+        simp only [List.length_cons]
+        omega
+      cases b <;> simp [kraftWeightedSum, stripBit] at hIh ⊢ <;> omega
+
+/-- 34. Constructive Finite Kraft Inequality: for any pairwise prefix-free finite list of
+        binary codewords `cs` with lengths `≤ D`, the Kraft sum `∑ 2^(D - |w|) ≤ 2^D`. -/
+theorem kraft_prefix_free_sum_le :
+    ∀ (D : Nat) (cs : List (List Bool)),
+      PairwisePrefixFree cs → (∀ w ∈ cs, w.length ≤ D) → kraftWeightedSum D cs ≤ 2 ^ D
+  | 0, cs, hPF, hLen => by
+    cases cs with
+    | nil => simp [kraftWeightedSum]
+    | cons w tl =>
+      have hw0 : w.length = 0 := by
+        have := hLen w List.mem_cons_self
+        omega
+      have hwNil : w = [] := List.eq_nil_of_length_eq_zero hw0
+      cases tl with
+      | nil =>
+        simp [kraftWeightedSum]
+      | cons w2 tl2 =>
+        have hw20 : w2.length = 0 := by
+          have := hLen w2 (List.mem_cons_of_mem w List.mem_cons_self)
+          omega
+        have hw2Nil : w2 = [] := List.eq_nil_of_length_eq_zero hw20
+        have hPfx : isPrefix (w :: w2 :: tl2)[0] (w :: w2 :: tl2)[1] := by
+          change isPrefix w w2
+          rw [hwNil, hw2Nil]
+          exact isPrefix_nil []
+        exact absurd hPfx (hPF 0 1 (by simp) (by simp) (by decide))
+  | D + 1, cs, hPF, hLen => by
+    by_cases hEmpty : [] ∈ cs
+    · have hCard : cs.length ≤ 1 := pairwisePrefixFree_singleton_of_nil cs hPF hEmpty
+      cases cs with
+      | nil => simp [kraftWeightedSum]
+      | cons w tl =>
+        cases tl with
+        | nil =>
+          have hSub : (D + 1) - w.length ≤ D + 1 := Nat.sub_le _ _
+          have hPow : 2 ^ ((D + 1) - w.length) ≤ 2 ^ (D + 1) :=
+            Nat.pow_le_pow_right (by decide) hSub
+          simpa [kraftWeightedSum] using hPow
+        | cons _ _ =>
+          simp at hCard
+    · rw [kraftWeightedSum_split D cs hEmpty hLen]
+      have h0 : kraftWeightedSum D (stripBit false cs) ≤ 2 ^ D :=
+        kraft_prefix_free_sum_le D (stripBit false cs) (pairwisePrefixFree_stripBit false cs hPF)
+          (fun w hw => by
+            have hm := (stripBit_mem_iff false cs w).mp hw
+            have hl := hLen (false :: w) hm
+            simp only [List.length_cons] at hl
+            omega)
+      have h1 : kraftWeightedSum D (stripBit true cs) ≤ 2 ^ D :=
+        kraft_prefix_free_sum_le D (stripBit true cs) (pairwisePrefixFree_stripBit true cs hPF)
+          (fun w hw => by
+            have hm := (stripBit_mem_iff true cs w).mp hw
+            have hl := hLen (true :: w) hm
+            simp only [List.length_cons] at hl
+            omega)
+      rw [Nat.pow_succ]
+      omega
+
+private theorem length_le_kraftWeightedSum (D : Nat) (cs : List (List Bool)) :
+    cs.length ≤ kraftWeightedSum D cs := by
+  induction cs with
+  | nil => simp [kraftWeightedSum]
+  | cons w tl ih =>
+    have hPos : 1 ≤ 2 ^ (D - w.length) := Nat.one_le_pow _ _ (by decide)
+    simp only [kraftWeightedSum, List.map_cons, List.sum_cons, List.length_cons] at ih ⊢
+    omega
+
+/-- 35. Kraft Prefix-Free Cardinality Bound: any pairwise prefix-free code of length `≤ D`
+        contains at most `2^D` codewords. -/
+theorem kraft_prefix_free_max_card (D : Nat) (cs : List (List Bool))
+    (hPF : PairwisePrefixFree cs) (hLen : ∀ w ∈ cs, w.length ≤ D) :
+    cs.length ≤ 2 ^ D :=
+  Nat.le_trans (length_le_kraftWeightedSum D cs) (kraft_prefix_free_sum_le D cs hPF hLen)
+
+/-- 36. Kraft Minimum-Length Pigeonhole Witness: any pairwise prefix-free code with strictly more
+        than `2^k` codewords must assign length `> k` to at least one codeword. -/
+theorem kraft_prefix_free_min_excess_len (k : Nat) (cs : List (List Bool))
+    (hPF : PairwisePrefixFree cs) (hCard : 2 ^ k < cs.length) :
+    ∃ w ∈ cs, k < w.length := by
+  by_cases hAll : ∀ w ∈ cs, w.length ≤ k
+  · have hLe := kraft_prefix_free_max_card k cs hPF hAll
+    omega
+  · by_cases hEx : ∃ w ∈ cs, k < w.length
+    · exact hEx
+    · exfalso
+      apply hAll
+      intro w hw
+      by_cases hgt : k < w.length
+      · exact absurd ⟨w, hw, hgt⟩ hEx
+      · omega
+
+/-- Big-endian `k`-bit binary representation of `n`. -/
+def natToBitsBE : Nat → Nat → List Bool
+  | 0, _ => []
+  | k + 1, n => natToBitsBE k (n / 2) ++ [n % 2 == 1]
+
+private theorem natToBitsBE_length : ∀ (k n : Nat), (natToBitsBE k n).length = k
+  | 0, _ => rfl
+  | k + 1, n => by
+    simp only [natToBitsBE, List.length_append, List.length_cons, List.length_nil]
+    rw [natToBitsBE_length k (n / 2)]
+
+private theorem natToBitsBE_inj :
+    ∀ (k x y : Nat), x < 2 ^ k → y < 2 ^ k → natToBitsBE k x = natToBitsBE k y → x = y
+  | 0, x, y, hx, hy, _ => by
+    simp only [Nat.pow_zero] at hx hy
+    omega
+  | k + 1, x, y, hx, hy, hEq => by
+    simp only [natToBitsBE] at hEq
+    have hSplit : natToBitsBE k (x / 2) = natToBitsBE k (y / 2) ∧ [x % 2 == 1] = [y % 2 == 1] := by
+      have hLenEq : (natToBitsBE k (x / 2)).length = (natToBitsBE k (y / 2)).length := by
+        rw [natToBitsBE_length, natToBitsBE_length]
+      exact List.append_inj hEq hLenEq
+    have hxDiv : x / 2 < 2 ^ k := by
+      rw [Nat.pow_succ] at hx
+      omega
+    have hyDiv : y / 2 < 2 ^ k := by
+      rw [Nat.pow_succ] at hy
+      omega
+    have hDiv : x / 2 = y / 2 := natToBitsBE_inj k (x / 2) (y / 2) hxDiv hyDiv hSplit.1
+    have hBit : (x % 2 == 1) = (y % 2 == 1) := by
+      simpa using hSplit.2
+    have hMod : x % 2 = y % 2 := by
+      have hx2 : x % 2 = 0 ∨ x % 2 = 1 := by omega
+      have hy2 : y % 2 = 0 ∨ y % 2 = 1 := by omega
+      rcases hx2 with hx0 | hx1 <;> rcases hy2 with hy0 | hy1 <;> simp_all
+    omega
+
+private theorem natToBitsBE_split (a b n : Nat) :
+    natToBitsBE (a + b) n = natToBitsBE a (n / 2 ^ b) ++ natToBitsBE b n := by
+  induction b generalizing n with
+  | zero =>
+    simp [natToBitsBE]
+  | succ b ih =>
+    have hDiv : (n / 2) / 2 ^ b = n / 2 ^ (b + 1) := by
+      rw [Nat.div_div_eq_div_mul, Nat.mul_comm, ← Nat.pow_succ]
+    calc
+      natToBitsBE (a + (b + 1)) n
+          = natToBitsBE ((a + b) + 1) n := by rw [Nat.add_assoc]
+      _ = natToBitsBE (a + b) (n / 2) ++ [n % 2 == 1] := rfl
+      _ = (natToBitsBE a ((n / 2) / 2 ^ b) ++ natToBitsBE b (n / 2)) ++ [n % 2 == 1] := by rw [ih (n / 2)]
+      _ = natToBitsBE a (n / 2 ^ (b + 1)) ++ (natToBitsBE b (n / 2) ++ [n % 2 == 1]) := by
+          rw [hDiv, List.append_assoc]
+      _ = natToBitsBE a (n / 2 ^ (b + 1)) ++ natToBitsBE (b + 1) n := rfl
+
+/-- Constructive dyadic Kraft code allocator for non-decreasing codeword lengths `ls`. -/
+def kraftAlloc (D pos : Nat) : List Nat → List (List Bool)
+  | [] => []
+  | l :: ls => natToBitsBE l (pos / 2 ^ (D - l)) :: kraftAlloc D (pos + 2 ^ (D - l)) ls
+
+/-- Sum of Kraft weights `∑ 2^(D - l)` for a length list `ls`. -/
+def kraftLengthsSum (D : Nat) (ls : List Nat) : Nat :=
+  (ls.map (fun l => 2 ^ (D - l))).sum
+
+private theorem kraftAlloc_map_length (D pos : Nat) (ls : List Nat) :
+    (kraftAlloc D pos ls).map List.length = ls := by
+  induction ls generalizing pos with
+  | nil => rfl
+  | cons l tl ih =>
+    simp only [kraftAlloc, List.map_cons, natToBitsBE_length, ih]
+
+private theorem kraftAlloc_length (D pos : Nat) (ls : List Nat) :
+    (kraftAlloc D pos ls).length = ls.length := by
+  have h := congrArg List.length (kraftAlloc_map_length D pos ls)
+  simpa using h
+
+/-- Sorted non-decreasing predicate on `List Nat`. -/
+def isSortedLe : List Nat → Prop
+  | [] => True
+  | [_] => True
+  | a :: b :: tl => a ≤ b ∧ isSortedLe (b :: tl)
+
+private theorem isSortedLe_head_le_mem :
+    ∀ (a : Nat) (tl : List Nat), isSortedLe (a :: tl) → ∀ x ∈ tl, a ≤ x
+  | _, [], _, _, hx => by simp at hx
+  | a, b :: tl, hS, x, hx => by
+    simp only [isSortedLe] at hS
+    simp only [List.mem_cons] at hx
+    rcases hx with rfl | hx'
+    · exact hS.1
+    · exact Nat.le_trans hS.1 (isSortedLe_head_le_mem b tl hS.2 x hx')
+
+private theorem isSortedLe_tail :
+    ∀ (a : Nat) (tl : List Nat), isSortedLe (a :: tl) → isSortedLe tl
+  | _, [], _ => trivial
+  | _, [_], _ => trivial
+  | _, _ :: _ :: _, hS => hS.2
+
+private theorem kraftAlloc_getElem_sorted (D : Nat) :
+    ∀ (ls : List Nat), isSortedLe ls → ∀ (pos : Nat) (i : Nat) (hi : i < ls.length),
+      ∃ off : Nat,
+        (kraftAlloc D pos ls)[i]'(by rw [kraftAlloc_length]; exact hi) =
+          natToBitsBE ls[i] ((pos + off) / 2 ^ (D - ls[i])) ∧
+        off + 2 ^ (D - ls[i]) ≤ kraftLengthsSum D ls
+  | [], _, _, i, hi => by simp at hi
+  | l :: tl, _hS, pos, 0, _ => by
+    refine ⟨0, by simp [kraftAlloc], by simp [kraftLengthsSum]⟩
+  | l :: tl, hS, pos, i + 1, hi => by
+    have hi' : i < tl.length := by simp at hi; omega
+    have hTlS : isSortedLe tl := isSortedLe_tail l tl hS
+    obtain ⟨off, hGet, hBound⟩ := kraftAlloc_getElem_sorted D tl hTlS (pos + 2 ^ (D - l)) i hi'
+    refine ⟨2 ^ (D - l) + off, ?_, ?_⟩
+    · simpa [kraftAlloc, Nat.add_assoc] using hGet
+    · simp only [kraftLengthsSum, List.map_cons, List.sum_cons, List.getElem_cons_succ] at hBound ⊢
+      omega
+
+private theorem isPrefix_append_eq_left {u v suf1 suf2 : List Bool}
+    (hLen : u.length = v.length) (hEq : u ++ suf1 = v ++ suf2) : u = v :=
+  (List.append_inj hEq hLen).1
+
+private theorem kraftAlloc_lt_step (D : Nat) :
+    ∀ (ls : List Nat), isSortedLe ls → (∀ l ∈ ls, l ≤ D) →
+      ∀ (pos : Nat), pos + kraftLengthsSum D ls ≤ 2 ^ D →
+      ∀ (i j : Nat) (hi : i < ls.length) (hj : j < ls.length), i < j →
+      ¬ isPrefix
+          ((kraftAlloc D pos ls)[i]'(by rw [kraftAlloc_length]; exact hi))
+          ((kraftAlloc D pos ls)[j]'(by rw [kraftAlloc_length]; exact hj))
+  | [], _, _, _, _, i, _, hi, _, _ => by simp at hi
+  | l :: tl, hS, hLen, pos, hCap, 0, j + 1, hi, hj, _ => by
+    intro hPfx
+    have hj' : j < tl.length := by simp at hj; omega
+    have hTlS : isSortedLe tl := isSortedLe_tail l tl hS
+    obtain ⟨off, hGetJ, hBoundJ⟩ :=
+      kraftAlloc_getElem_sorted D tl hTlS (pos + 2 ^ (D - l)) j hj'
+    have hLleD : l ≤ D := hLen l List.mem_cons_self
+    have hJleD : tl[j] ≤ D := hLen tl[j] (List.mem_cons_of_mem l (List.getElem_mem hj'))
+    have hLleJ : l ≤ tl[j] := isSortedLe_head_le_mem l tl hS tl[j] (List.getElem_mem hj')
+    have hSubSum : (D - tl[j]) + (tl[j] - l) = D - l := by omega
+    have hSplitLen : tl[j] = l + (tl[j] - l) := by omega
+    have hW0 : (kraftAlloc D pos (l :: tl))[0]'(by rw [kraftAlloc_length]; exact hi) =
+        natToBitsBE l (pos / 2 ^ (D - l)) := by
+      simp [kraftAlloc]
+    have hWJ : (kraftAlloc D pos (l :: tl))[j + 1]'(by rw [kraftAlloc_length]; exact hj) =
+        natToBitsBE tl[j] ((pos + 2 ^ (D - l) + off) / 2 ^ (D - tl[j])) := by
+      simpa [kraftAlloc, Nat.add_assoc] using hGetJ
+    rw [hW0, hWJ] at hPfx
+    have hDivEq :
+        ((pos + 2 ^ (D - l) + off) / 2 ^ (D - tl[j])) / 2 ^ (tl[j] - l) =
+          (pos + 2 ^ (D - l) + off) / 2 ^ (D - l) := by
+      rw [Nat.div_div_eq_div_mul, ← Nat.pow_add, hSubSum]
+    have hWJsplit :
+        natToBitsBE tl[j] ((pos + 2 ^ (D - l) + off) / 2 ^ (D - tl[j])) =
+          natToBitsBE l ((pos + 2 ^ (D - l) + off) / 2 ^ (D - l)) ++
+            natToBitsBE (tl[j] - l) ((pos + 2 ^ (D - l) + off) / 2 ^ (D - tl[j])) := by
+      rw [← hDivEq]
+      have h := natToBitsBE_split l (tl[j] - l) ((pos + 2 ^ (D - l) + off) / 2 ^ (D - tl[j]))
+      rwa [← hSplitLen] at h
+    rw [hWJsplit] at hPfx
+    obtain ⟨suf, hSuf⟩ := hPfx
+    have hBitsEq :
+        natToBitsBE l (pos / 2 ^ (D - l)) =
+          natToBitsBE l ((pos + 2 ^ (D - l) + off) / 2 ^ (D - l)) :=
+      isPrefix_append_eq_left (by rw [natToBitsBE_length, natToBitsBE_length]) hSuf
+    have hPowD : 2 ^ D = 2 ^ l * 2 ^ (D - l) := by
+      rw [← Nat.pow_add, Nat.add_sub_cancel' hLleD]
+    have hPowPos : 0 < 2 ^ (D - l) := Nat.pow_pos (by decide)
+    have hCap0 : pos + 2 ^ (D - l) ≤ 2 ^ D := by
+      simp only [kraftLengthsSum, List.map_cons, List.sum_cons] at hCap
+      omega
+    have hCapJ : pos + 2 ^ (D - l) + off < 2 ^ D := by
+      have hPowPosJ : 0 < 2 ^ (D - tl[j]) := Nat.pow_pos (by decide)
+      dsimp [kraftLengthsSum] at hBoundJ hCap
+      simp only [List.map_cons, List.sum_cons] at hCap
+      omega
+    have hQ0Lt : pos / 2 ^ (D - l) < 2 ^ l := by
+      rw [Nat.div_lt_iff_lt_mul hPowPos, ← hPowD]
+      omega
+    have hQJLt : (pos + 2 ^ (D - l) + off) / 2 ^ (D - l) < 2 ^ l := by
+      rw [Nat.div_lt_iff_lt_mul hPowPos, ← hPowD]
+      exact hCapJ
+    have hQEq := natToBitsBE_inj l _ _ hQ0Lt hQJLt hBitsEq
+    have hQLt : pos / 2 ^ (D - l) < (pos + 2 ^ (D - l) + off) / 2 ^ (D - l) := by
+      have h1 : pos / 2 ^ (D - l) + 1 = (pos + 2 ^ (D - l)) / 2 ^ (D - l) :=
+        (Nat.add_div_right pos hPowPos).symm
+      have h2 : (pos + 2 ^ (D - l)) / 2 ^ (D - l) ≤ (pos + 2 ^ (D - l) + off) / 2 ^ (D - l) :=
+        Nat.div_le_div_right (by omega)
+      omega
+    omega
+  | l :: tl, hS, hLen, pos, hCap, i + 1, j + 1, hi, hj, hij => by
+    have hi' : i < tl.length := by simp at hi; omega
+    have hj' : j < tl.length := by simp at hj; omega
+    have hTlS : isSortedLe tl := isSortedLe_tail l tl hS
+    have hTlLen : ∀ x ∈ tl, x ≤ D := fun x hx => hLen x (List.mem_cons_of_mem l hx)
+    have hTlCap : (pos + 2 ^ (D - l)) + kraftLengthsSum D tl ≤ 2 ^ D := by
+      change pos + (2 ^ (D - l) + kraftLengthsSum D tl) ≤ 2 ^ D at hCap
+      omega
+    exact kraftAlloc_lt_step D tl hTlS hTlLen (pos + 2 ^ (D - l)) hTlCap i j hi' hj' (by omega)
+
+private theorem isSortedLe_getElem_le (ls : List Nat) (hS : isSortedLe ls) :
+    ∀ i j (hi : i < ls.length) (hj : j < ls.length), i ≤ j → ls[i] ≤ ls[j] := by
+  induction ls with
+  | nil => intro i _ hi; simp at hi
+  | cons a tl ih =>
+    intro i j hi hj hij
+    cases i with
+    | zero =>
+      cases j with
+      | zero => exact Nat.le_refl _
+      | succ j' =>
+        have hj'' : j' < tl.length := by simp at hj; omega
+        exact isSortedLe_head_le_mem a tl hS tl[j'] (List.getElem_mem hj'')
+    | succ i' =>
+      cases j with
+      | zero => omega
+      | succ j' =>
+        exact ih (isSortedLe_tail a tl hS) i' j' (by simp at hi; omega) (by simp at hj; omega) (by omega)
+
+private theorem kraftAlloc_getElem_length (D : Nat) :
+    ∀ (ls : List Nat) (pos i : Nat) (hi : i < ls.length),
+      ((kraftAlloc D pos ls)[i]'(by rw [kraftAlloc_length]; exact hi)).length = ls[i]
+  | [], _, i, hi => by simp at hi
+  | l :: _, pos, 0, _ => by simp [kraftAlloc, natToBitsBE_length]
+  | l :: tl, pos, i + 1, hi => by
+    have hi' : i < tl.length := by simp at hi; omega
+    simpa [kraftAlloc] using kraftAlloc_getElem_length D tl (pos + 2 ^ (D - l)) i hi'
+
+private theorem kraftAlloc_prefix_free_sorted (D : Nat) (ls : List Nat)
+    (hS : isSortedLe ls) (hLen : ∀ l ∈ ls, l ≤ D) (hCap : kraftLengthsSum D ls ≤ 2 ^ D) :
+    PairwisePrefixFree (kraftAlloc D 0 ls) := by
+  intro i j hi hj hNe hPfx
+  rw [kraftAlloc_length] at hi hj
+  by_cases hij : i < j
+  · exact kraftAlloc_lt_step D ls hS hLen 0 (by simpa using hCap) i j hi hj hij hPfx
+  · have hji : j < i := by omega
+    have hPfxLen :
+        ((kraftAlloc D 0 ls)[i]'(by rw [kraftAlloc_length]; exact hi)).length ≤
+          ((kraftAlloc D 0 ls)[j]'(by rw [kraftAlloc_length]; exact hj)).length :=
+      isPrefix_length_le hPfx
+    have hLenI :
+        ((kraftAlloc D 0 ls)[i]'(by rw [kraftAlloc_length]; exact hi)).length = ls[i] :=
+      kraftAlloc_getElem_length D ls 0 i hi
+    have hLenJ :
+        ((kraftAlloc D 0 ls)[j]'(by rw [kraftAlloc_length]; exact hj)).length = ls[j] :=
+      kraftAlloc_getElem_length D ls 0 j hj
+    have hSortedLe : ls[j] ≤ ls[i] := isSortedLe_getElem_le ls hS j i hj hi (Nat.le_of_lt hji)
+    have hEqLen :
+        ((kraftAlloc D 0 ls)[j]'(by rw [kraftAlloc_length]; exact hj)).length =
+          ((kraftAlloc D 0 ls)[i]'(by rw [kraftAlloc_length]; exact hi)).length := by
+      omega
+    obtain ⟨suf, hSuf⟩ := hPfx
+    have hSufNil : suf = [] := by
+      have hL := congrArg List.length hSuf
+      simp only [List.length_append] at hL
+      exact List.eq_nil_of_length_eq_zero (by omega)
+    rw [hSufNil, List.append_nil] at hSuf
+    have hRev :
+        isPrefix
+          ((kraftAlloc D 0 ls)[j]'(by rw [kraftAlloc_length]; exact hj))
+          ((kraftAlloc D 0 ls)[i]'(by rw [kraftAlloc_length]; exact hi)) :=
+      ⟨[], by simpa using hSuf.symm⟩
+    exact kraftAlloc_lt_step D ls hS hLen 0 (by simpa using hCap) j i hj hi hji hRev
+
+/-- 37. Constructive Kraft Converse: any non-decreasing length sequence `ls` satisfying the
+        Kraft inequality `∑ 2^(D - l) ≤ 2^D` realizes a concrete `PairwisePrefixFree` code
+        `cs = kraftAlloc D 0 ls` with exact codeword lengths `ls`. -/
+theorem kraft_construct_prefix_code (D : Nat) (ls : List Nat)
+    (hS : isSortedLe ls) (hLen : ∀ l ∈ ls, l ≤ D) (hCap : kraftLengthsSum D ls ≤ 2 ^ D) :
+    (kraftAlloc D 0 ls).map List.length = ls ∧ PairwisePrefixFree (kraftAlloc D 0 ls) :=
+  ⟨kraftAlloc_map_length D 0 ls, kraftAlloc_prefix_free_sorted D ls hS hLen hCap⟩
+
+/-- Self-delimiting unary-length prefix encoding `0^|bs| ++ [1] ++ bs`. -/
+def selfDelimEncode (bs : List Bool) : List Bool :=
+  List.replicate bs.length false ++ [true] ++ bs
+
+/-- 38. Exact length of a self-delimiting binary description `2 * |bs| + 1`. -/
+theorem selfDelim_length (bs : List Bool) :
+    (selfDelimEncode bs).length = 2 * bs.length + 1 := by
+  simp [selfDelimEncode, List.length_replicate]
+  omega
+
+private theorem replicate_false_prefix_eq :
+    ∀ (m n : Nat) (xs ys : List Bool),
+      isPrefix (List.replicate m false ++ true :: xs) (List.replicate n false ++ true :: ys) →
+      m = n
+  | 0, 0, _, _, _ => rfl
+  | 0, _ + 1, xs, ys, ⟨suf, h⟩ => by
+    simp only [List.replicate_zero, List.nil_append, List.replicate_succ, List.cons_append,
+      List.cons.injEq] at h
+    exact absurd h.1 (by decide)
+  | _ + 1, 0, xs, ys, ⟨suf, h⟩ => by
+    simp only [List.replicate_succ, List.cons_append, List.replicate_zero, List.nil_append,
+      List.cons.injEq] at h
+    exact absurd h.1 (by decide)
+  | m + 1, n + 1, xs, ys, ⟨suf, h⟩ => by
+    simp only [List.replicate_succ, List.cons_append, List.cons.injEq] at h
+    exact congrArg Nat.succ (replicate_false_prefix_eq m n xs ys ⟨suf, h.2⟩)
+
+/-- 39. Self-delimiting unary-length code is prefix-free (`isPrefix` implies equality). -/
+theorem selfDelim_prefix_free (x y : List Bool)
+    (hPfx : isPrefix (selfDelimEncode x) (selfDelimEncode y)) : x = y := by
+  have hPfx' :
+      isPrefix (List.replicate x.length false ++ true :: x)
+        (List.replicate y.length false ++ true :: y) := by
+    simpa [selfDelimEncode, List.append_assoc] using hPfx
+  have hLen : x.length = y.length := replicate_false_prefix_eq x.length y.length x y hPfx'
+  obtain ⟨suf, hSuf⟩ := hPfx'
+  simp only [hLen, List.append_assoc] at hSuf
+  have hTail : true :: x ++ suf = true :: y := List.append_cancel_left hSuf
+  simp only [List.cons_append, List.cons.injEq, true_and] at hTail
+  have hSufLen : suf.length = 0 := by
+    have hL := congrArg List.length hTail
+    simp only [List.length_append] at hL
+    omega
+  have hSufNil : suf = [] := List.eq_nil_of_length_eq_zero hSufLen
+  rw [hSufNil, List.append_nil] at hTail
+  exact hTail
+
+private theorem isPrefix_append_total {u1 u2 v1 v2 : List Bool}
+    (h : isPrefix (u1 ++ v1) (u2 ++ v2)) : isPrefix u1 u2 ∨ isPrefix u2 u1 := by
+  obtain ⟨suf, hSuf⟩ := h
+  induction u1 generalizing u2 with
+  | nil => exact Or.inl (isPrefix_nil u2)
+  | cons a tl1 ih =>
+    cases u2 with
+    | nil => exact Or.inr (isPrefix_nil (a :: tl1))
+    | cons b tl2 =>
+      simp only [List.cons_append, List.cons.injEq] at hSuf
+      rcases hSuf with ⟨rfl, hRest⟩
+      rcases ih hRest with hL | hR
+      · exact Or.inl ((isPrefix_cons_iff a a tl1 tl2).mpr ⟨rfl, hL⟩)
+      · exact Or.inr ((isPrefix_cons_iff a a tl2 tl1).mpr ⟨rfl, hR⟩)
+
+/-- 40. Prefix-Free Pair Concatenation Soundness: concatenating two prefix-free encoders
+        `encA` and `encB` yields a prefix-free encoder with zero delimiter overhead. -/
+theorem prefixFree_pair_concat_prefix_free {α β : Type}
+    (encA : α → List Bool) (encB : β → List Bool)
+    (hPFA : ∀ x y, isPrefix (encA x) (encA y) → x = y)
+    (hPFB : ∀ x y, isPrefix (encB x) (encB y) → x = y)
+    (a1 a2 : α) (b1 b2 : β)
+    (hPfx : isPrefix (encA a1 ++ encB b1) (encA a2 ++ encB b2)) :
+    a1 = a2 ∧ b1 = b2 := by
+  have ha : a1 = a2 := by
+    rcases isPrefix_append_total hPfx with h12 | h21
+    · exact hPFA a1 a2 h12
+    · exact (hPFA a2 a1 h21).symm
+  subst ha
+  refine ⟨rfl, ?_⟩
+  obtain ⟨suf, hSuf⟩ := hPfx
+  rw [List.append_assoc] at hSuf
+  have hB : encB b1 ++ suf = encB b2 := List.append_cancel_left hSuf
+  exact hPFB b1 b2 ⟨suf, hB⟩
+
+/-- 41. Exact Prefix-Free MDL Additivity: concatenated prefix-free descriptions satisfy exact
+        length additivity `L(encA a ++ encB b) = L(encA a) + L(encB b)` (and over finite lists). -/
+theorem prefixFree_pair_mdl_additive {α β : Type}
+    (encA : α → List Bool) (encB : β → List Bool) (a : α) (b : β) :
+    (encA a ++ encB b).length = (encA a).length + (encB b).length :=
+  List.length_append
+
+/-- 42. Exact List Prefix-Free MDL Additivity: concatenating any finite list of prefix-free
+        codewords has total bit-length equal to the sum of individual codeword lengths. -/
+theorem prefixFree_list_mdl_additive {α : Type} (enc : α → List Bool) (xs : List α) :
+    (xs.flatMap enc).length = (xs.map (fun x => (enc x).length)).sum := by
+  induction xs with
+  | nil => simp
+  | cons x tl ih =>
+    simp only [List.flatMap_cons, List.length_append, List.map_cons, List.sum_cons, ih]
+
+/-- 43. Universal Prefix-Free MDL Subadditivity: for any prefix-free combiner header `tag`
+        composing sub-programs `pA` (for `a`) and `pB` (for `b`), minimal pair MDL satisfies
+        `K_pair ≤ |pA| + |pB| + |tag|`. -/
+theorem prefixFree_universal_pair_subadditivity
+    (kPair : Nat) (pA pB tag : List Bool)
+    (hMin : kPair ≤ (tag ++ pA ++ pB).length) :
+    kPair ≤ pA.length + pB.length + tag.length := by
+  simp only [List.length_append] at hMin
+  omega
+
+/-- 44. Prefix-Free Conditional Chain & Subadditivity Law: if joint prefix-free complexity
+        satisfies `kXY ≤ kX + kYgivenX + cChain` and conditional complexity improves on marginal
+        (`kYgivenX ≤ kY`), then `kXY ≤ kX + kY + cChain` and strictly saves when `cChain < kY - kYgivenX`. -/
+theorem prefixFree_mdl_conditional_subadditivity
+    (kX kY kYgivenX kXY cChain : Nat)
+    (hChain : kXY ≤ kX + kYgivenX + cChain)
+    (hCond : kYgivenX ≤ kY) :
+    kXY ≤ kX + kY + cChain ∧
+      (cChain < kY - kYgivenX → kXY < kX + kY) := by
+  omega
+
+/-- 45. Finite Prefix-Free Subadditive Triangle Inequality: compressing `(A, B)` jointly via
+        shared structure saving `gain` (`kBgivenA + gain = kB`) beats independent encoding
+        whenever header overhead `hdr < gain`, while never exceeding `kA + kB + hdr`. -/
+theorem prefixFree_subadditive_mdl_triangle
+    (kA kB kBgivenA kAB hdr gain : Nat)
+    (hUpper : kAB ≤ kA + kBgivenA + hdr)
+    (hGain : kBgivenA + gain = kB) :
+    kAB ≤ kA + kB + hdr ∧ (hdr < gain → kAB < kA + kB) := by
+  omega
+
 end Info.Coding
+
