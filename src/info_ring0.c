@@ -3424,3 +3424,221 @@ size_t info_hutter_decode_block(info_hutter_ws_t *ws, info_hutter_state_t *st, c
     }
     return raw_len;
 }
+
+/* ============================================================================
+ * Fast-MDL (3-context ord0/ord1/ord2) & Reversible Numeric/Timeseries MDL
+ * ============================================================================ */
+
+static void fast_ws_reset(info_codec_ws_t *ws) {
+    for (uint32_t i = 0U; i < 256U; i++) {
+        ws->ord0[i] = (uint16_t)(UINT32_C(2048) << 4U);
+    }
+    for (uint32_t i = 0U; i < 65536U; i++) {
+        ws->ord1[i] = (uint16_t)(UINT32_C(2048) << 4U);
+    }
+    for (uint32_t i = 0U; i < INFO_WS_ORD2_SIZE; i++) {
+        ws->ord2[i] = UINT32_C(0);
+    }
+    for (uint32_t c = 0U; c < 64U; c++) {
+        ws->mix_w[c][0] = 256;
+        ws->mix_w[c][1] = 768;
+        ws->mix_w[c][2] = 2048;
+    }
+}
+
+void info_eval_fast_mdl(info_codec_ws_t *ws, const uint8_t *src, size_t len, info_fast_mdl_t *out) {
+    if (out == NULL) {
+        return;
+    }
+    info_zero_bytes(out, sizeof(*out));
+    if (ws == NULL || (len > 0U && src == NULL)) {
+        return;
+    }
+    if (len == 0U) {
+        return;
+    }
+    fast_ws_reset(ws);
+
+    uint8_t b1 = UINT8_C(0);
+    uint8_t b2 = UINT8_C(0);
+    uint32_t h_ord2 = UINT32_C(0);
+    uint64_t total_q12 = UINT64_C(0);
+
+    for (size_t i = 0U; i < len; i++) {
+        uint8_t bv = src[i];
+        uint32_t c0 = UINT32_C(1);
+        uint32_t bc = info_byte_class(b1) & UINT32_C(3);
+        uint32_t eq_flag = (b1 == b2) ? UINT32_C(1) : UINT32_C(0);
+        uint32_t mix_base = (bc << 4U) | (eq_flag << 3U);
+        uint32_t ord1_base = ((uint32_t)b1 << 8U);
+
+        for (uint32_t bit_pos = 0U; bit_pos < 8U; bit_pos++) {
+            uint32_t bit = ((uint32_t)bv >> (UINT32_C(7) - bit_pos)) & UINT32_C(1);
+            uint32_t p0 = ((uint32_t)ws->ord0[c0]) >> 4U;
+            uint32_t p1 = ((uint32_t)ws->ord1[ord1_base | c0]) >> 4U;
+            uint32_t idx2 = UINT32_C(0);
+            uint16_t tag2 = UINT16_C(0);
+            uint32_t p2 = tagged_lookup(ws->ord2, INFO_WS_ORD2_SIZE - 1U,
+                                        h_ord2 ^ (c0 * UINT32_C(0x9E3779B1)), &idx2, &tag2);
+
+            int32_t l0 = info_stretch(p0);
+            int32_t l1 = info_stretch(p1);
+            int32_t l2 = info_stretch(p2);
+
+            uint32_t mix_ctx = mix_base | bit_pos;
+            int32_t *w = ws->mix_w[mix_ctx];
+            int64_t dot = (int64_t)w[0] * (int64_t)l0 + (int64_t)w[1] * (int64_t)l1 +
+                          (int64_t)w[2] * (int64_t)l2;
+            int32_t total_logit = (dot >= INT64_C(0)) ? (int32_t)(((uint64_t)dot) >> 11U)
+                                                      : -(int32_t)(((uint64_t)(-dot)) >> 11U);
+            uint32_t p_mix = info_squash(total_logit);
+            uint32_t pw = (bit != 0U) ? p_mix : (UINT32_C(4096) - p_mix);
+            total_q12 += (uint64_t)info_neg_log2_q12(pw);
+
+            (void)untagged_update(&ws->ord0[c0], bit);
+            (void)untagged_update(&ws->ord1[ord1_base | c0], bit);
+            tagged_update(ws->ord2, idx2, tag2, bit);
+
+            int32_t err = ((bit != 0U) ? 4096 : 0) - (int32_t)p_mix;
+            if (l0 != 0) {
+                w[0] = info_clamp_i32(w[0] + info_sar_i32(err * l0, 14U), -8192, 16384);
+            }
+            if (l1 != 0) {
+                w[1] = info_clamp_i32(w[1] + info_sar_i32(err * l1, 14U), -8192, 16384);
+            }
+            if (l2 != 0) {
+                w[2] = info_clamp_i32(w[2] + info_sar_i32(err * l2, 14U), -8192, 16384);
+            }
+
+            c0 = (c0 << 1U) | bit;
+        }
+        b2 = b1;
+        b1 = bv;
+        h_ord2 = info_mix_hash32((uint32_t)b1, (uint32_t)b2);
+    }
+
+    out->orig_bytes = (uint64_t)len;
+    out->total_bits_q12 = total_q12;
+    out->payload_fnv = info_fnv1a(src, len);
+}
+
+static inline int64_t info_u64_to_i64(uint64_t u) {
+    if (u <= (uint64_t)INT64_MAX) {
+        return (int64_t)u;
+    }
+    return (int64_t)(u - UINT64_C(0x8000000000000000)) + INT64_MIN;
+}
+
+size_t info_numeric_delta_encode(const int64_t *vals, size_t n, uint8_t *dst, size_t dst_cap) {
+    if (dst == NULL || (n > 0U && vals == NULL)) {
+        return 0U;
+    }
+    size_t max_n = (SIZE_MAX - (size_t)INFO_NUM_DELTA_HDR) >> 3U;
+    if (n > max_n) {
+        return 0U;
+    }
+    size_t need = (size_t)INFO_NUM_DELTA_HDR + (n << 3U);
+    if (dst_cap < need) {
+        return 0U;
+    }
+    info_put_u32_le(dst, INFO_NUM_DELTA_MAGIC);
+    info_put_u32_le(dst + 4U, UINT32_C(0));
+    info_put_u64_le_pub(dst + 8U, (uint64_t)n);
+
+    uint8_t *planes = dst + INFO_NUM_DELTA_HDR;
+    uint64_t prev_x = UINT64_C(0);
+    uint64_t prev_d1 = UINT64_C(0);
+    for (size_t i = 0U; i < n; i++) {
+        uint64_t x = (uint64_t)vals[i];
+        uint64_t d2;
+        if (i == 0U) {
+            d2 = x;
+        } else if (i == 1U) {
+            uint64_t d1 = x - prev_x;
+            d2 = d1;
+            prev_d1 = d1;
+        } else {
+            uint64_t d1 = x - prev_x;
+            d2 = d1 - prev_d1;
+            prev_d1 = d1;
+        }
+        prev_x = x;
+        uint64_t mask = UINT64_C(0) - (d2 >> 63U);
+        uint64_t zz = (d2 << 1U) ^ mask;
+        for (size_t p = 0U; p < 8U; p++) {
+            uint32_t sh = (uint32_t)((7U - p) << 3U);
+            planes[p * n + i] = (uint8_t)((zz >> sh) & UINT64_C(0xFF));
+        }
+    }
+    return need;
+}
+
+size_t info_numeric_delta_decode(const uint8_t *src, size_t src_len, int64_t *dst, size_t dst_cap) {
+    if (src == NULL || src_len < (size_t)INFO_NUM_DELTA_HDR) {
+        return SIZE_MAX;
+    }
+    uint32_t magic = info_get_u32_le(src);
+    uint32_t flags = info_get_u32_le(src + 4U);
+    uint64_t n64 = info_get_u64_le_pub(src + 8U);
+    if (magic != INFO_NUM_DELTA_MAGIC || flags != UINT32_C(0)) {
+        return SIZE_MAX;
+    }
+    size_t max_n = (SIZE_MAX - (size_t)INFO_NUM_DELTA_HDR) >> 3U;
+    if (n64 > (uint64_t)max_n) {
+        return SIZE_MAX;
+    }
+    size_t n = (size_t)n64;
+    size_t exp_len = (size_t)INFO_NUM_DELTA_HDR + (n << 3U);
+    if (src_len != exp_len || n > dst_cap || (n > 0U && dst == NULL)) {
+        return SIZE_MAX;
+    }
+    const uint8_t *planes = src + INFO_NUM_DELTA_HDR;
+    uint64_t prev_x = UINT64_C(0);
+    uint64_t prev_d1 = UINT64_C(0);
+    for (size_t i = 0U; i < n; i++) {
+        uint64_t zz = UINT64_C(0);
+        for (size_t p = 0U; p < 8U; p++) {
+            zz = (zz << 8U) | (uint64_t)planes[p * n + i];
+        }
+        uint64_t d2 = (zz >> 1U) ^ (UINT64_C(0) - (zz & UINT64_C(1)));
+        uint64_t x;
+        if (i == 0U) {
+            x = d2;
+        } else if (i == 1U) {
+            prev_d1 = d2;
+            x = prev_x + d2;
+        } else {
+            uint64_t d1 = prev_d1 + d2;
+            prev_d1 = d1;
+            x = prev_x + d1;
+        }
+        prev_x = x;
+        dst[i] = info_u64_to_i64(x);
+    }
+    return n;
+}
+
+void info_eval_numeric_mdl(info_codec_ws_t *ws, const int64_t *vals, size_t n, uint32_t fast_mode,
+                           uint8_t *scratch, size_t scratch_cap, info_stream_eval_t *out) {
+    if (out == NULL) {
+        return;
+    }
+    info_zero_bytes(out, sizeof(*out));
+    if (ws == NULL || n == 0U || vals == NULL || scratch == NULL) {
+        return;
+    }
+    size_t enc_len = info_numeric_delta_encode(vals, n, scratch, scratch_cap);
+    if (enc_len == 0U) {
+        return;
+    }
+    if (fast_mode != 0U) {
+        info_fast_mdl_t fm;
+        info_eval_fast_mdl(ws, scratch, enc_len, &fm);
+        out->orig_bytes = ((uint64_t)n) << 3U;
+        out->total_bits_q12 = fm.total_bits_q12;
+        out->payload_fnv = fm.payload_fnv;
+    } else {
+        info_eval_stream_bits(ws, NULL, 0U, scratch, enc_len, INFO_CODEC_FLAG_ALG, out);
+        out->orig_bytes = ((uint64_t)n) << 3U;
+    }
+}

@@ -21,6 +21,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -451,6 +452,135 @@ def verify_physical_kt() -> None:
     )
 
 
+def _py_fnv1a(data: bytes) -> int:
+    h = 0xCBF29CE484222325
+    for b in data:
+        h = ((h ^ b) * 0x00000100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def py_numeric_delta_encode(vals: List[int]) -> bytes:
+    n = len(vals)
+    mask64 = 0xFFFFFFFFFFFFFFFF
+    hdr = struct.pack("<IIQ", 0x32444E49, 0, n)
+    planes = bytearray(8 * n)
+    prev_x = 0
+    prev_d1 = 0
+    for i, v in enumerate(vals):
+        x = v & mask64
+        if i == 0:
+            d2 = x
+        elif i == 1:
+            d1 = (x - prev_x) & mask64
+            d2 = d1
+            prev_d1 = d1
+        else:
+            d1 = (x - prev_x) & mask64
+            d2 = (d1 - prev_d1) & mask64
+            prev_d1 = d1
+        prev_x = x
+        sign_mask = mask64 if (d2 >> 63) else 0
+        zz = ((d2 << 1) & mask64) ^ sign_mask
+        for p in range(8):
+            sh = (7 - p) * 8
+            planes[p * n + i] = (zz >> sh) & 0xFF
+    return hdr + bytes(planes)
+
+
+def py_numeric_delta_decode(blob: bytes) -> List[int]:
+    assert len(blob) >= 16
+    magic, flags, n = struct.unpack("<IIQ", blob[:16])
+    assert magic == 0x32444E49 and flags == 0
+    assert len(blob) == 16 + 8 * n
+    planes = blob[16:]
+    mask64 = 0xFFFFFFFFFFFFFFFF
+    out: List[int] = []
+    prev_x = 0
+    prev_d1 = 0
+    for i in range(n):
+        zz = 0
+        for p in range(8):
+            zz = (zz << 8) | planes[p * n + i]
+        d2 = (zz >> 1) ^ (mask64 if (zz & 1) else 0)
+        if i == 0:
+            x = d2
+        elif i == 1:
+            prev_d1 = d2
+            x = (prev_x + d2) & mask64
+        else:
+            d1 = (prev_d1 + d2) & mask64
+            prev_d1 = d1
+            x = (prev_x + d1) & mask64
+        prev_x = x
+        signed_x = x - (1 << 64) if (x >> 63) else x
+        out.append(signed_x)
+    return out
+
+
+def verify_numeric_and_fast_mdl() -> None:
+    i64_min = -(1 << 63)
+    i64_max = (1 << 63) - 1
+    edge_vals = [i64_min, i64_max, i64_min, 0, -1, 1, i64_max, i64_min + 1, i64_max - 1, 0, 42]
+    quad_vals = [i * i * 3 - i * 17 + 42 for i in range(512)]
+
+    # Pure-Python roundtrip check
+    assert py_numeric_delta_decode(py_numeric_delta_encode([])) == []
+    assert py_numeric_delta_decode(py_numeric_delta_encode(edge_vals)) == edge_vals
+    assert py_numeric_delta_decode(py_numeric_delta_encode(quad_vals)) == quad_vals
+
+    with tempfile.TemporaryDirectory(prefix="inf_oracle_num_") as td:
+        tdir = Path(td)
+        # 1. Verify eval-bpb --fast monotonicity & FNV-1a parity
+        b_const = bytes(4096)
+        b_text = (b"theorem info_fast_mdl : True := trivial\n" * 120)[:4096]
+        b_rand = py_gen_lfsr23(0x5ACE1, 4096)
+        fast_bits: List[int] = []
+        for tag, blob in [("const", b_const), ("text", b_text), ("rand", b_rand)]:
+            bp = tdir / f"{tag}.bin"
+            jp = tdir / f"{tag}.json"
+            bp.write_bytes(blob)
+            res = run_cmd([str(INFO_BIN), "eval-bpb", str(bp), "--fast", "--out-json", str(jp)])
+            assert res.returncode == 0, res.stderr
+            ev = json.loads(jp.read_text(encoding="utf-8"))
+            assert ev["orig_bytes"] == 4096
+            assert ev["fast_mode"] == 1
+            assert ev["fnv1a"] == f"0x{_py_fnv1a(blob):016x}"
+            fast_bits.append(int(ev["total_bits_q12"]))
+        assert fast_bits[0] < fast_bits[1] < fast_bits[2], f"Fast-MDL not monotone: {fast_bits}"
+
+        # 2. Verify eval-numeric parity on edge extremes (INT64_MIN/MAX) & quadratic dominance
+        for tag, vals in [("edge", edge_vals), ("quad", quad_vals)]:
+            raw_bytes = struct.pack(f"<{len(vals)}q", *vals)
+            exp_enc = py_numeric_delta_encode(vals)
+            exp_fnv = f"0x{_py_fnv1a(exp_enc):016x}"
+            np_bin = tdir / f"{tag}.i64"
+            np_bin.write_bytes(raw_bytes)
+
+            j_num = tdir / f"{tag}_num.json"
+            j_num_fast = tdir / f"{tag}_num_fast.json"
+            j_raw = tdir / f"{tag}_raw.json"
+            j_raw_fast = tdir / f"{tag}_raw_fast.json"
+
+            assert run_cmd([str(INFO_BIN), "eval-numeric", str(np_bin), "--out-json", str(j_num)]).returncode == 0
+            assert run_cmd([str(INFO_BIN), "eval-numeric", str(np_bin), "--fast", "--out-json", str(j_num_fast)]).returncode == 0
+            assert run_cmd([str(INFO_BIN), "eval-bpb", str(np_bin), "--out-json", str(j_raw)]).returncode == 0
+            assert run_cmd([str(INFO_BIN), "eval-bpb", str(np_bin), "--fast", "--out-json", str(j_raw_fast)]).returncode == 0
+
+            dn = json.loads(j_num.read_text(encoding="utf-8"))
+            dnf = json.loads(j_num_fast.read_text(encoding="utf-8"))
+            dr = json.loads(j_raw.read_text(encoding="utf-8"))
+            drf = json.loads(j_raw_fast.read_text(encoding="utf-8"))
+
+            assert dn["num_elements"] == len(vals) and dn["orig_bytes"] == len(raw_bytes)
+            assert dn["encoded_bytes"] == len(exp_enc) and dn["fast_mode"] == 0
+            assert dnf["fast_mode"] == 1 and dnf["orig_bytes"] == len(raw_bytes)
+            assert dn["fnv1a"] == exp_fnv and dnf["fnv1a"] == exp_fnv
+            if tag == "quad":
+                assert dn["total_bits_q12"] < dr["total_bits_q12"]
+                assert dnf["total_bits_q12"] < drf["total_bits_q12"]
+    print("  [Oracle-Numeric&FastMDL] eval-bpb --fast + eval-numeric (edge INT64_MIN/MAX + quad parity) PASS")
+
+
 def main() -> int:
     if not INFO_BIN.is_file():
         print(f"ERROR: missing {INFO_BIN}; run `make all` first.", file=sys.stderr)
@@ -461,7 +591,8 @@ def main() -> int:
     verify_all_hunts_and_certs()
     verify_alpha_mdl_oracle()
     verify_physical_kt()
-    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL, physical-Kt)")
+    verify_numeric_and_fast_mdl()
+    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL, physical-Kt, numeric/fast-MDL)")
     return 0
 
 

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define INFO_CLI_MAX_BYTES (4U * 1024U * 1024U)
 
@@ -17,6 +18,7 @@ static uint8_t g_buf_c[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_bg[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_bg_canon[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_prefix[INFO_CLI_MAX_BYTES + 1024U];
+static int64_t g_i64_buf[INFO_CLI_MAX_BYTES >> 3U];
 
 static bool info_cstr_eq(const char *a, const char *b) {
     if (a == NULL || b == NULL) {
@@ -599,15 +601,203 @@ static uint32_t test_t19_inf2_streaming(void) {
     return fails;
 }
 
+static int64_t cli_u64_to_i64(uint64_t u) {
+    if (u <= (uint64_t)INT64_MAX) {
+        return (int64_t)u;
+    }
+    return (int64_t)(u - UINT64_C(0x8000000000000000)) + INT64_MIN;
+}
+
+static uint32_t test_t20_numeric_mdl(void) {
+    uint32_t fails = UINT32_C(0);
+    /* Empty n=0 roundtrip */
+    size_t enc0 = info_numeric_delta_encode(g_i64_buf, 0U, g_buf_b, sizeof(g_buf_b));
+    size_t dec0 = info_numeric_delta_decode(g_buf_b, enc0, g_i64_buf, 16U);
+    if (enc0 != INFO_NUM_DELTA_HDR || dec0 != 0U) {
+        fails++;
+    }
+
+    /* Single-element extreme roundtrips */
+    static const int64_t k_single[4] = {INT64_MIN, INT64_MAX, 0, -1};
+    for (size_t i = 0U; i < 4U; i++) {
+        int64_t v = k_single[i];
+        int64_t out_v = 0;
+        size_t cl = info_numeric_delta_encode(&v, 1U, g_buf_b, sizeof(g_buf_b));
+        size_t dl = info_numeric_delta_decode(g_buf_b, cl, &out_v, 1U);
+        if (cl != (size_t)INFO_NUM_DELTA_HDR + 8U || dl != 1U || out_v != v) {
+            fails++;
+        }
+    }
+
+    /* Edge extremes array roundtrip */
+    static const int64_t k_edge[12] = {INT64_MIN, INT64_MAX,     INT64_MIN,     0, -1,        1,
+                                       INT64_MAX, INT64_MIN + 1, INT64_MAX - 1, 0, INT64_MIN, 42};
+    size_t n_edge = sizeof(k_edge) / sizeof(k_edge[0]);
+    size_t cl_edge = info_numeric_delta_encode(k_edge, n_edge, g_buf_b, sizeof(g_buf_b));
+    size_t dl_edge = info_numeric_delta_decode(g_buf_b, cl_edge, g_i64_buf, 64U);
+    if (cl_edge != (size_t)INFO_NUM_DELTA_HDR + n_edge * 8U || dl_edge != n_edge) {
+        fails++;
+    } else {
+        for (size_t i = 0U; i < n_edge; i++) {
+            if (g_i64_buf[i] != k_edge[i]) {
+                fails++;
+            }
+        }
+    }
+
+    /* Capacity & tamper rejection */
+    if (info_numeric_delta_encode(k_edge, n_edge, g_buf_b, cl_edge - 1U) != 0U ||
+        info_numeric_delta_decode(g_buf_b, cl_edge - 1U, g_i64_buf, 64U) != SIZE_MAX ||
+        info_numeric_delta_decode(g_buf_b, cl_edge, g_i64_buf, n_edge - 1U) != SIZE_MAX) {
+        fails++;
+    }
+    g_buf_b[0] ^= UINT8_C(1);
+    if (info_numeric_delta_decode(g_buf_b, cl_edge, g_i64_buf, 64U) != SIZE_MAX) {
+        fails++;
+    }
+
+    /* Random, linear, and quadratic series (n = 512) */
+    const size_t n = 512U;
+    int64_t *in_v = g_i64_buf;
+    int64_t *dec_v = g_i64_buf + 1024U;
+    uint64_t xr = UINT64_C(0x9E3779B97F4A7C15);
+    for (size_t i = 0U; i < n; i++) {
+        xr ^= (xr << 13U);
+        xr ^= (xr >> 7U);
+        xr ^= (xr << 17U);
+        in_v[i] = cli_u64_to_i64(xr);
+    }
+    size_t cl_r = info_numeric_delta_encode(in_v, n, g_buf_b, sizeof(g_buf_b));
+    size_t dl_r = info_numeric_delta_decode(g_buf_b, cl_r, dec_v, 1024U);
+    if (dl_r != n) {
+        fails++;
+    } else {
+        for (size_t i = 0U; i < n; i++) {
+            if (dec_v[i] != in_v[i]) {
+                fails++;
+            }
+        }
+    }
+
+    for (size_t i = 0U; i < n; i++) {
+        in_v[i] = 1000000 + (int64_t)i * 37;
+    }
+    size_t cl_lin = info_numeric_delta_encode(in_v, n, g_buf_b, sizeof(g_buf_b));
+    size_t dl_lin = info_numeric_delta_decode(g_buf_b, cl_lin, dec_v, 1024U);
+    if (dl_lin != n) {
+        fails++;
+    } else {
+        for (size_t i = 0U; i < n; i++) {
+            if (dec_v[i] != in_v[i]) {
+                fails++;
+            }
+        }
+    }
+
+    for (size_t i = 0U; i < n; i++) {
+        int64_t ii = (int64_t)i;
+        in_v[i] = ii * ii * 3 - ii * 17 + 42;
+        info_put_u64_le_pub(g_buf_a + (i << 3U), (uint64_t)in_v[i]);
+    }
+    size_t cl_q = info_numeric_delta_encode(in_v, n, g_buf_b, sizeof(g_buf_b));
+    size_t dl_q = info_numeric_delta_decode(g_buf_b, cl_q, dec_v, 1024U);
+    if (dl_q != n) {
+        fails++;
+    } else {
+        for (size_t i = 0U; i < n; i++) {
+            if (dec_v[i] != in_v[i]) {
+                fails++;
+            }
+        }
+    }
+
+    /* Numeric MDL beats raw-byte MDL on smooth quadratic series (both full and fast modes) */
+    info_stream_eval_t ev_raw, ev_num, ev_num_fast;
+    info_fast_mdl_t fm_raw;
+    info_eval_stream_bits(&g_ws, NULL, 0U, g_buf_a, n << 3U, INFO_CODEC_FLAG_ALG, &ev_raw);
+    info_eval_numeric_mdl(&g_ws, in_v, n, UINT32_C(0), g_buf_b, sizeof(g_buf_b), &ev_num);
+    info_eval_fast_mdl(&g_ws, g_buf_a, n << 3U, &fm_raw);
+    info_eval_numeric_mdl(&g_ws, in_v, n, UINT32_C(1), g_buf_b, sizeof(g_buf_b), &ev_num_fast);
+    if (ev_num.orig_bytes != (uint64_t)(n << 3U) || ev_num_fast.orig_bytes != (uint64_t)(n << 3U) ||
+        ev_num.total_bits_q12 >= ev_raw.total_bits_q12 ||
+        ev_num_fast.total_bits_q12 >= fm_raw.total_bits_q12) {
+        fails++;
+    }
+    return fails;
+}
+
+static uint32_t test_t21_fast_mdl(void) {
+    uint32_t fails = UINT32_C(0);
+    const size_t n = 4096U;
+    static const char k_txt[] =
+        "theorem info_fast_mdl_monotone (x : Nat) : x <= x + 1 := by omega\n"
+        "uint64_t step(uint64_t a, uint64_t b) { return (a ^ b) + 17ULL; }\n";
+    size_t tlen = strlen(k_txt);
+
+    for (size_t i = 0U; i < n; i++) {
+        g_buf_a[i] = UINT8_C(0);
+    }
+    for (size_t i = 0U; i < 16384U; i++) {
+        g_buf_b[i] = (uint8_t)k_txt[i % tlen];
+    }
+    uint64_t xr = UINT64_C(0xA5A5F0F012345678);
+    for (size_t i = 0U; i < n; i++) {
+        xr ^= (xr << 13U);
+        xr ^= (xr >> 7U);
+        xr ^= (xr << 17U);
+        g_buf_c[i] = (uint8_t)(xr & UINT64_C(0xFF));
+    }
+
+    info_fast_mdl_t fm_const, fm_text, fm_rand;
+    info_eval_fast_mdl(&g_ws, g_buf_a, n, &fm_const);
+    info_eval_fast_mdl(&g_ws, g_buf_b, n, &fm_text);
+    info_eval_fast_mdl(&g_ws, g_buf_c, n, &fm_rand);
+
+    if (fm_const.orig_bytes != (uint64_t)n || fm_const.payload_fnv != info_fnv1a(g_buf_a, n) ||
+        fm_const.total_bits_q12 >= fm_text.total_bits_q12 ||
+        fm_text.total_bits_q12 >= fm_rand.total_bits_q12) {
+        fails++;
+    }
+
+    /* >= 4x speedup check over full 10-expert info_eval_stream_bits */
+    volatile uint64_t sink = UINT64_C(0);
+    info_stream_eval_t ev_full;
+    info_fast_mdl_t fm_fast;
+    clock_t t0 = clock();
+    for (uint32_t r = 0U; r < 16U; r++) {
+        info_eval_stream_bits(&g_ws, NULL, 0U, g_buf_b, 16384U, INFO_CODEC_FLAG_ALG, &ev_full);
+        sink += ev_full.total_bits_q12;
+    }
+    clock_t t1 = clock();
+    for (uint32_t r = 0U; r < 16U; r++) {
+        info_eval_fast_mdl(&g_ws, g_buf_b, 16384U, &fm_fast);
+        sink += fm_fast.total_bits_q12;
+    }
+    clock_t t2 = clock();
+    (void)sink;
+
+    double dt_full = (double)(t1 - t0);
+    double dt_fast = (double)(t2 - t1);
+    if (dt_fast <= 0.0) {
+        dt_fast = 1.0;
+    }
+    if (dt_full < 4.0 * dt_fast) {
+        fails++;
+    }
+    return fails;
+}
+
 static int info_cmd_selftest(void) {
     uint32_t f_prim = test_t1_t4_primitives();
     uint32_t f_codec = test_t5_t7_codec_roundtrip();
     uint32_t f_sep = test_t8_t10_separation();
     uint32_t f_thy = test_t11_t16_theory_and_certs();
-    uint32_t f_mdl = test_t17_alpha_mdl() + test_t18_lean_expr_alpha() + test_t19_inf2_streaming();
+    uint32_t f_mdl = test_t17_alpha_mdl() + test_t18_lean_expr_alpha() + test_t19_inf2_streaming() +
+                     test_t20_numeric_mdl() + test_t21_fast_mdl();
     uint32_t total = f_prim + f_codec + f_sep + f_thy + f_mdl;
     printf("[selftest] T1..T4(prim)=%s T5..T7(codec)=%s T8..T10(alg_sep)=%s "
-           "T11..T19(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2)=%s | fails=%u\n",
+           "T11..T21(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl)=%s | "
+           "fails=%u\n",
            f_prim == 0U ? "PASS" : "FAIL", f_codec == 0U ? "PASS" : "FAIL",
            f_sep == 0U ? "PASS" : "FAIL", (f_thy + f_mdl) == 0U ? "PASS" : "FAIL", (unsigned)total);
     return (total == 0U) ? 0 : 1;
@@ -849,6 +1039,7 @@ static int info_cmd_decompress(const char *in_p, const char *out_p) {
 static int info_cmd_eval_bpb(int argc, char **argv) {
     const char *in_p = argv[2];
     uint32_t flags = info_has_flag(argc, argv, 3, "--no-alg") ? UINT32_C(0) : INFO_CODEC_FLAG_ALG;
+    bool fast_mode = info_has_flag(argc, argv, 3, "--fast");
     const char *out_json = info_parse_opt(argc, argv, 3, "--out-json");
     size_t len = 0U;
     if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len)) {
@@ -856,7 +1047,16 @@ static int info_cmd_eval_bpb(int argc, char **argv) {
         return 1;
     }
     info_stream_eval_t ev;
-    info_eval_stream_bits(&g_ws, NULL, 0U, g_buf_a, len, flags, &ev);
+    if (fast_mode) {
+        info_fast_mdl_t fm;
+        info_eval_fast_mdl(&g_ws, g_buf_a, len, &fm);
+        info_zero_bytes(&ev, sizeof(ev));
+        ev.orig_bytes = fm.orig_bytes;
+        ev.total_bits_q12 = fm.total_bits_q12;
+        ev.payload_fnv = fm.payload_fnv;
+    } else {
+        info_eval_stream_bits(&g_ws, NULL, 0U, g_buf_a, len, flags, &ev);
+    }
     if (out_json != NULL) {
         FILE *fp = fopen(out_json, "wb");
         if (fp == NULL) {
@@ -866,6 +1066,7 @@ static int info_cmd_eval_bpb(int argc, char **argv) {
                 "{\n"
                 "  \"orig_bytes\": %llu,\n"
                 "  \"total_bits_q12\": %llu,\n"
+                "  \"fast_mode\": %u,\n"
                 "  \"alg_hits\": %llu,\n"
                 "  \"match_hits\": %llu,\n"
                 "  \"max_surprise_q12\": %llu,\n"
@@ -875,19 +1076,76 @@ static int info_cmd_eval_bpb(int argc, char **argv) {
                 "  \"fnv1a\": \"0x%016llx\"\n"
                 "}\n",
                 (unsigned long long)ev.orig_bytes, (unsigned long long)ev.total_bits_q12,
-                (unsigned long long)ev.alg_hits, (unsigned long long)ev.match_hits,
-                (unsigned long long)ev.max_surprise_q12, (unsigned long long)ev.spike_offset,
-                (unsigned long long)ev.f0_bits_q12, (unsigned long long)ev.f1_bits_q12,
-                (unsigned long long)ev.payload_fnv);
+                fast_mode ? 1U : 0U, (unsigned long long)ev.alg_hits,
+                (unsigned long long)ev.match_hits, (unsigned long long)ev.max_surprise_q12,
+                (unsigned long long)ev.spike_offset, (unsigned long long)ev.f0_bits_q12,
+                (unsigned long long)ev.f1_bits_q12, (unsigned long long)ev.payload_fnv);
         if (fclose(fp) != 0) {
             return 1;
         }
     }
     double bpb =
         (ev.orig_bytes > 0U) ? ((double)ev.total_bits_q12 / ((double)ev.orig_bytes * 4096.0)) : 0.0;
-    printf("[eval-bpb] bytes=%llu bits_q12=%llu bpb=%.4f alg_hits=%llu spike_off=%llu\n",
+    printf("[eval-bpb] bytes=%llu bits_q12=%llu bpb=%.4f fast=%u alg_hits=%llu spike_off=%llu\n",
            (unsigned long long)ev.orig_bytes, (unsigned long long)ev.total_bits_q12, bpb,
-           (unsigned long long)ev.alg_hits, (unsigned long long)ev.spike_offset);
+           fast_mode ? 1U : 0U, (unsigned long long)ev.alg_hits,
+           (unsigned long long)ev.spike_offset);
+    return 0;
+}
+
+static int info_cmd_eval_numeric(int argc, char **argv) {
+    const char *in_p = argv[2];
+    bool fast_mode = info_has_flag(argc, argv, 3, "--fast");
+    const char *out_json = info_parse_opt(argc, argv, 3, "--out-json");
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len)) {
+        (void)fprintf(stderr, "ERROR: cannot read %s\n", in_p);
+        return 1;
+    }
+    if ((len & UINT32_C(7)) != 0U) {
+        (void)fprintf(stderr, "ERROR: %s size (%zu) is not a multiple of 8 bytes (int64_t)\n", in_p,
+                      len);
+        return 1;
+    }
+    size_t n = len >> 3U;
+    for (size_t i = 0U; i < n; i++) {
+        uint64_t u = info_get_u64_le_pub(g_buf_a + (i << 3U));
+        g_i64_buf[i] = cli_u64_to_i64(u);
+    }
+    info_stream_eval_t ev;
+    info_eval_numeric_mdl(&g_ws, g_i64_buf, n, fast_mode ? UINT32_C(1) : UINT32_C(0), g_buf_b,
+                          sizeof(g_buf_b), &ev);
+    uint64_t enc_bytes = (n > 0U) ? ((uint64_t)INFO_NUM_DELTA_HDR + ((uint64_t)n << 3U)) : 0ULL;
+    double bpb =
+        (ev.orig_bytes > 0U) ? ((double)ev.total_bits_q12 / ((double)ev.orig_bytes * 4096.0)) : 0.0;
+    if (out_json != NULL) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        fprintf(fp,
+                "{\n"
+                "  \"num_elements\": %zu,\n"
+                "  \"orig_bytes\": %llu,\n"
+                "  \"encoded_bytes\": %llu,\n"
+                "  \"fast_mode\": %u,\n"
+                "  \"total_bits_q12\": %llu,\n"
+                "  \"bpb\": %.6f,\n"
+                "  \"alg_hits\": %llu,\n"
+                "  \"match_hits\": %llu,\n"
+                "  \"fnv1a\": \"0x%016llx\"\n"
+                "}\n",
+                n, (unsigned long long)ev.orig_bytes, (unsigned long long)enc_bytes,
+                fast_mode ? 1U : 0U, (unsigned long long)ev.total_bits_q12, bpb,
+                (unsigned long long)ev.alg_hits, (unsigned long long)ev.match_hits,
+                (unsigned long long)ev.payload_fnv);
+        if (fclose(fp) != 0) {
+            return 1;
+        }
+    }
+    printf("[eval-numeric] elems=%zu orig_bytes=%llu bits_q12=%llu bpb=%.4f fast=%u\n", n,
+           (unsigned long long)ev.orig_bytes, (unsigned long long)ev.total_bits_q12, bpb,
+           fast_mode ? 1U : 0U);
     return 0;
 }
 
@@ -1523,7 +1781,9 @@ int main(int argc, char **argv) {
         (void)fprintf(
             is_help ? stdout : stderr,
             "Usage:\n  info selftest\n  info compress <in> <out.inf> [--no-alg]\n"
-            "  info decompress <in.inf> <out>\n  info eval-bpb <in> [--no-alg] [--out-json <p>]\n"
+            "  info decompress <in.inf> <out>\n"
+            "  info eval-bpb <in> [--no-alg] [--fast] [--out-json <p>]\n"
+            "  info eval-numeric <in_i64_bin> [--fast] [--out-json <p>]\n"
             "  info ncd <file_a> <file_b> [--out-json <p>]\n"
             "  info alpha-canon <in> <out> [--lang raw|c|lean|py|expr]\n"
             "  info alpha-ncd <file_a> <file_b> [--lang raw|c|lean|py|expr] [--out-json <p>]\n"
@@ -1546,6 +1806,9 @@ int main(int argc, char **argv) {
     }
     if (info_cstr_eq(argv[1], "eval-bpb") && argc >= 3) {
         return info_cmd_eval_bpb(argc, argv);
+    }
+    if (info_cstr_eq(argv[1], "eval-numeric") && argc >= 3) {
+        return info_cmd_eval_numeric(argc, argv);
     }
     if (info_cstr_eq(argv[1], "ncd") && argc >= 4) {
         return info_cmd_ncd(argc, argv);
