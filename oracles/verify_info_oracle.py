@@ -8,7 +8,8 @@ Verifies:
   3. `classify-separation` pure-Python LFSR-23 / CA32 Rule-30 / Affine-16 parity
   4. `classify-delsarte` independent combinatorial Krawtchouk + dual verification
   5. `classify-causal` independent Balke-Pearl rational bounds + Causal MDL
-  6. Parallel 5/5 live `lean -DwarningAsError=true` + `leanchecker` + `0 sorryAx` replay.
+  6. Parallel 5/5 live `lean -DwarningAsError=true` + `leanchecker` + `0 sorryAx` replay
+  7. Physical-cost Levin Kt (`info_decomp` + time penalty) & Law-MDL anti-gerrymandering.
 """
 
 from __future__ import annotations
@@ -435,6 +436,21 @@ def verify_alpha_mdl_oracle() -> None:
     print("  [Oracle-AlphaMDL] C/Lean/Python α-invariance + ΔMDL breakeven PASS")
 
 
+def verify_physical_kt() -> None:
+    """Verify physical-cost Levin Kt and anti-gerrymandering via info_physical_kt --selftest."""
+    res = run_cmd([sys.executable, "tools/info_physical_kt.py", "--selftest"])
+    assert res.returncode == 0, f"info_physical_kt --selftest failed: {res.stderr}"
+    data = json.loads(res.stdout)
+    assert data["all_ok"] is True
+    assert data["kt_alg"]["beats_gerrymandered"] is True
+    assert data["law_verified"]["verdict"] == "VERIFIED_LAW"
+    assert data["law_overfit"]["verdict"] == "GERRYMANDERED_OVERFIT"
+    print(
+        f"  [Oracle-PhysicalKt] Levin Kt={data['kt_alg']['levin_kt_bits']}b "
+        f"(vs gerry={data['kt_alg']['gerry_total_bits']}b) + Law MDL anti-gerrymandering PASS"
+    )
+
+
 def main() -> int:
     if not INFO_BIN.is_file():
         print(f"ERROR: missing {INFO_BIN}; run `make all` first.", file=sys.stderr)
@@ -444,7 +460,8 @@ def main() -> int:
     verify_classifiers()
     verify_all_hunts_and_certs()
     verify_alpha_mdl_oracle()
-    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL)")
+    verify_physical_kt()
+    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL, physical-Kt)")
     return 0
 
 

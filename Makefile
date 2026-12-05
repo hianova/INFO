@@ -43,7 +43,7 @@ INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/
 
 C_SOURCES := include/info.h src/info_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
 
-.PHONY: all clean fmt setup unsetup verify-all verify experiments \
+.PHONY: all clean fmt setup unsetup verify-all verify experiments physical-kt \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
 	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
 
@@ -187,6 +187,11 @@ experiments: $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/lean/Info/Theory.olean
 	python3 experiments/lean_proof_distill.py
 	python3 experiments/infp_proof_codec_benchmark.py
 	@echo "[Experiments] PASS"
+
+physical-kt: $(BUILD)/info $(BUILD)/info_decomp
+	@echo "[Physical-Kt] Running physical-cost Levin Kt & theory fleet MDL audit selftests..."
+	python3 tools/info_physical_kt.py --selftest && python3 tools/info_theory_fleet_audit.py --selftest
+	@echo "[Physical-Kt] PASS"
 
 verify-all: gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
 	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format

@@ -51,14 +51,14 @@ Measured on real C17/Python/Markdown corpora, analytical depth-2 FSMX Markov sou
 - [`include/info.h`](include/info.h) & [`src/info_ring0.c`](src/info_ring0.c): Freestanding Ring-0 Pure-GPR C17 kernel (`0` undef symbols, `0` `udiv`/`sdiv`/FPU/SIMD/indirect calls, `C++20` header clean, `clang-tidy` `0` warnings). Implements the 10-expert `"INF1"` logistic mixer (`ord0`..`ord6`, `sparse`, `word_tbl`, `1 MiB` match, GF(2) BM + Hensel Affine-16 + CA32, SSE), plus the **unlimited-size continuous streaming `"INF2"` Hutter engine** (`14` experts across `ord0..ord7`/`sparse13`/`sparse24`/`word1`/`word2`/Indirect Context Model `ICM` + `16 MiB` dual 8B/4B match + online law inducers, Dual-Context Logistic Mixer, 2-stage cascaded APM, `64-bit` FNV-1a streaming trailer), Ring-0 De Bruijn α-canonicalizer (`info_alpha_canonicalize`, including `INFO_LANG_LEAN_EXPR`), Joint MDL evaluator, and Causal/CTW/Delsarte classifiers.
 - [`src/info_decomp_main.c`](src/info_decomp_main.c): Zero-heap standalone `"INF1"` + streaming `"INF2"` decompressor (`build/info_decomp`, `51,400 B`).
 - [`src/info_cert.h`](src/info_cert.h) & [`src/info_cli.c`](src/info_cli.c): Zero-heap, zero-`leanshared` host CLI (`build/info`), `19`-suite `selftest` (`T1..T19`), automatic `> 4 MiB` / `--stream` `"INF2"` streaming, and live `.lean` / `"FIR1"` certificate emitter.
-- [`oracles/verify_info_oracle.py`](oracles/verify_info_oracle.py): Gate 5 independent exact-rational oracle (`7/7` `info_decomp` SHA-256 checks incl. `"INF2"` streaming + all `4` classifiers + `5/5` live `lean -DwarningAsError=true` & `leanchecker` cert replays + α-MDL invariance checks across `c`/`lean`/`py`/`expr`).
+- [`oracles/verify_info_oracle.py`](oracles/verify_info_oracle.py): Gate 5 independent exact-rational oracle (`7/7` `info_decomp` SHA-256 checks incl. `"INF2"` streaming + all `4` classifiers + `5/5` live `lean -DwarningAsError=true` & `leanchecker` cert replays + α-MDL invariance checks across `c`/`lean`/`py`/`expr` + physical-cost Levin $Kt$ & anti-gerrymandering check).
 - [`tools/info_sabotage_check.py`](tools/info_sabotage_check.py): Gate 6 parallel `45`-mutant single-fault C17 verification suite across `15` categories (`45/45 = 100.0%` killed), delegating to `../FLOW/sdk/tools/flow_sabotage_runner.py`.
-- [`tools/info_ecosystem_audit.py`](tools/info_ecosystem_audit.py), [`tools/info_history_audit.py`](tools/info_history_audit.py), [`tools/lean_expr_export.lean`](tools/lean_expr_export.lean), [`tools/info_lean_distill.py`](tools/info_lean_distill.py), [`tools/info_proof_codec.py`](tools/info_proof_codec.py): Cross-repository (spatial) and Git-history (temporal) structural MDL & orphaned-invariant auditors, Lean 4 kernel Proof-DAG distiller, lossless chunked `.infp` v1/v2 Proof-DAG codec (`pack` / `unpack` / `bench`), and target-`.olean`-free kernel re-typechecker (`verify-dag`).
+- [`tools/info_ecosystem_audit.py`](tools/info_ecosystem_audit.py), [`tools/info_history_audit.py`](tools/info_history_audit.py), [`tools/info_physical_kt.py`](tools/info_physical_kt.py), [`tools/info_theory_fleet_audit.py`](tools/info_theory_fleet_audit.py), [`tools/lean_expr_export.lean`](tools/lean_expr_export.lean), [`tools/info_lean_distill.py`](tools/info_lean_distill.py), [`tools/info_proof_codec.py`](tools/info_proof_codec.py): Cross-repository (spatial) and Git-history (temporal) structural MDL & orphaned-invariant auditors, physical-cost Levin $Kt$ / two-part Law-MDL evaluator, `Discover` + 12-repo lossless theory fleet MDL auditor, Lean 4 kernel Proof-DAG distiller, lossless chunked `.infp` v1/v2 Proof-DAG codec (`pack` / `unpack` / `bench`), and target-`.olean`-free kernel re-typechecker (`verify-dag`).
 
 ## Build, 8-Gate Verification & CLI
 
 ```sh
-make fmt && make clean && make -j verify-all && make experiments
+make fmt && make clean && make -j verify-all && make experiments && make physical-kt
 ```
 
 Standalone CLI & verification examples:
@@ -72,6 +72,8 @@ Standalone CLI & verification examples:
 python3 tools/info_physical_kt.py --selftest
 python3 tools/info_physical_kt.py eval-kt <in> [--no-alg]
 python3 tools/info_physical_kt.py law-mdl <raw> <law> <residual>
+python3 tools/info_theory_fleet_audit.py --selftest
+make physical-kt
 ./build/info ncd        <a> <b> [--out-json build/ncd.json]
 ./build/info alpha-canon <in> <out> [--lang raw|c|lean|py|expr]
 ./build/info alpha-ncd  <a> <b> [--lang raw|c|lean|py|expr] [--out-json build/ancd.json]
