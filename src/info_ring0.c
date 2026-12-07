@@ -446,6 +446,34 @@ typedef struct {
     uint8_t b4;
     uint8_t b5;
     uint8_t b6;
+    uint8_t b7;
+    uint8_t b8;
+    uint8_t b9;
+    uint8_t b10;
+    uint8_t b11;
+    uint8_t b12;
+    uint8_t bin_stride4;
+    uint8_t pred4;
+    uint8_t pred_mag_q;
+    uint8_t pred_hi_flag;
+    uint32_t bin_ctrl_ema;
+    uint32_t err_s1_ema;
+    uint32_t err_s4_ema;
+    int32_t pred_s16;
+    int32_t last_l_lin;
+    int32_t last_l_quad;
+    int32_t last_l_pred;
+    int32_t last_r_lin;
+    int32_t last_r_quad;
+    int32_t last_r_ms;
+    int32_t last_r_pred;
+    uint32_t err_l_lin_ema;
+    uint32_t err_l_quad_ema;
+    uint32_t mag_l_ema;
+    uint32_t err_r_lin_ema;
+    uint32_t err_r_quad_ema;
+    uint32_t err_r_ms_ema;
+    uint32_t mag_r_ema;
     uint32_t c0;      /* partial byte 1..255 */
     uint32_t bit_pos; /* 0..7 (MSB->LSB index, counts up 0..7 as bits arrive) */
     uint32_t word_h;
@@ -488,6 +516,14 @@ typedef struct {
     uint32_t ca32_pred_word;
     uint32_t ca32_known_word;
     uint32_t ca32_streak;
+
+    /* Expert 9d: 32-bit LE Stride / Constant-Diff Inducer */
+    uint32_t aff32_w0;
+    uint32_t aff32_w1;
+    uint32_t aff32_step;
+    uint32_t aff32_pred_word;
+    uint32_t aff32_streak;
+    bool aff32_valid;
 
     /* Per-bit active slot pointers & logits cached between predict and update */
     uint32_t h_ord2;
@@ -565,7 +601,15 @@ static void pred_init(info_pred_state_t *st, uint32_t flags) {
     st->bm_c = UINT64_C(1);
     st->bm_b = UINT64_C(1);
     st->bm_m = UINT32_C(1);
+    st->err_s1_ema = UINT32_C(64) << 6U;
+    st->err_s4_ema = UINT32_C(64) << 6U;
+    st->mag_l_ema = UINT32_C(8192) << 4U;
+    st->mag_r_ema = UINT32_C(8192) << 4U;
     st->flags = flags;
+}
+
+static inline uint32_t info_abs_diff_i32(int32_t a, int32_t b) {
+    return (uint32_t)((a >= b) ? (a - b) : (b - a));
 }
 
 static uint32_t untagged_update(uint16_t *slot, uint32_t bit) {
@@ -686,13 +730,38 @@ static void pred_on_byte_boundary(info_codec_ws_t *ws, info_pred_state_t *st, ui
         ws->match_ht[m_slot] = pos;
     }
 
-    /* Update rolling bytes & word hashes */
+    /* Update rolling bytes, binary-vs-text & stride-4 EMAs, stereo 16-bit predictors & word hash */
+    uint32_t prev_b1 = (uint32_t)st->b1;
+    uint32_t prev_b4 = (uint32_t)st->b4;
+    st->b12 = st->b11;
+    st->b11 = st->b10;
+    st->b10 = st->b9;
+    st->b9 = st->b8;
+    st->b8 = st->b7;
+    st->b7 = st->b6;
     st->b6 = st->b5;
     st->b5 = st->b4;
     st->b4 = st->b3;
     st->b3 = st->b2;
     st->b2 = st->b1;
     st->b1 = completed;
+
+    uint32_t is_ctrl =
+        (completed < UINT8_C(9) || (completed >= UINT8_C(14) && completed <= UINT8_C(31)) ||
+         completed == UINT8_C(127))
+            ? UINT32_C(1)
+            : UINT32_C(0);
+    if (is_ctrl != 0U) {
+        st->bin_ctrl_ema = st->bin_ctrl_ema - (st->bin_ctrl_ema >> 5U) + UINT32_C(32);
+    } else {
+        st->bin_ctrl_ema -= st->bin_ctrl_ema >> 5U;
+    }
+    if (pos >= UINT32_C(5)) {
+        uint32_t ds1 = info_abs_diff_i32((int32_t)(uint32_t)completed, (int32_t)prev_b1);
+        uint32_t ds4 = info_abs_diff_i32((int32_t)(uint32_t)completed, (int32_t)prev_b4);
+        st->err_s1_ema = st->err_s1_ema - (st->err_s1_ema >> 6U) + ds1;
+        st->err_s4_ema = st->err_s4_ema - (st->err_s4_ema >> 6U) + ds4;
+    }
 
     if (info_is_word_char(completed)) {
         st->word_h = info_mix_hash32(st->word_h, (uint32_t)completed);
@@ -710,6 +779,83 @@ static void pred_on_byte_boundary(info_codec_ws_t *ws, info_pred_state_t *st, ui
     st->h_sparse = info_mix_hash32((uint32_t)st->b1 ^ ((uint32_t)st->b3 << 8U),
                                    (uint32_t)st->b2 ^ ((uint32_t)st->b4 << 8U));
     st->h_word = info_mix_hash32(st->word_h, st->prev_word_h);
+
+    if (pos >= UINT32_C(12)) {
+        uint32_t lane = pos & UINT32_C(3);
+        if (lane == UINT32_C(0)) {
+            int32_t r_cur = (int32_t)(int16_t)(((uint32_t)st->b1 << 8U) | (uint32_t)st->b2);
+            st->err_r_lin_ema = st->err_r_lin_ema - (st->err_r_lin_ema >> 4U) +
+                                info_abs_diff_i32(r_cur, st->last_r_lin);
+            st->err_r_quad_ema = st->err_r_quad_ema - (st->err_r_quad_ema >> 4U) +
+                                 info_abs_diff_i32(r_cur, st->last_r_quad);
+            st->err_r_ms_ema = st->err_r_ms_ema - (st->err_r_ms_ema >> 4U) +
+                               info_abs_diff_i32(r_cur, st->last_r_ms);
+            st->mag_r_ema =
+                st->mag_r_ema - (st->mag_r_ema >> 4U) + info_abs_diff_i32(r_cur, st->last_r_pred);
+
+            int32_t s1 = (int32_t)(int16_t)(((uint32_t)st->b3 << 8U) | (uint32_t)st->b4);
+            int32_t s2 = (int32_t)(int16_t)(((uint32_t)st->b7 << 8U) | (uint32_t)st->b8);
+            int32_t s3 = (int32_t)(int16_t)(((uint32_t)st->b11 << 8U) | (uint32_t)st->b12);
+            int32_t l_lin = info_clamp_i32((2 * s1) - s2, -32768, 32767);
+            int32_t l_quad = info_clamp_i32((3 * s1) - (3 * s2) + s3, -32768, 32767);
+            int32_t sp = (st->err_l_quad_ema <= st->err_l_lin_ema) ? l_quad : l_lin;
+            st->last_l_lin = l_lin;
+            st->last_l_quad = l_quad;
+            st->last_l_pred = sp;
+            st->pred_s16 = sp;
+            st->pred4 = (uint8_t)((uint32_t)(uint16_t)(int16_t)sp & UINT32_C(0xFF));
+            st->pred_hi_flag = UINT8_C(0);
+        } else if (lane == UINT32_C(1) || lane == UINT32_C(3)) {
+            int32_t hi_adj = info_sar_i32((st->pred_s16 - (int32_t)(uint32_t)st->b1) + 128, 8U);
+            st->pred4 = (uint8_t)((uint32_t)hi_adj & UINT32_C(0xFF));
+            st->pred_hi_flag = UINT8_C(1);
+        } else {
+            int32_t l_cur = (int32_t)(int16_t)(((uint32_t)st->b1 << 8U) | (uint32_t)st->b2);
+            st->err_l_lin_ema = st->err_l_lin_ema - (st->err_l_lin_ema >> 4U) +
+                                info_abs_diff_i32(l_cur, st->last_l_lin);
+            st->err_l_quad_ema = st->err_l_quad_ema - (st->err_l_quad_ema >> 4U) +
+                                 info_abs_diff_i32(l_cur, st->last_l_quad);
+            st->mag_l_ema =
+                st->mag_l_ema - (st->mag_l_ema >> 4U) + info_abs_diff_i32(l_cur, st->last_l_pred);
+
+            int32_t r1 = (int32_t)(int16_t)(((uint32_t)st->b3 << 8U) | (uint32_t)st->b4);
+            int32_t r2 = (int32_t)(int16_t)(((uint32_t)st->b7 << 8U) | (uint32_t)st->b8);
+            int32_t r3 = (int32_t)(int16_t)(((uint32_t)st->b11 << 8U) | (uint32_t)st->b12);
+            int32_t l1 = (int32_t)(int16_t)(((uint32_t)st->b5 << 8U) | (uint32_t)st->b6);
+            int32_t r_lin = info_clamp_i32((2 * r1) - r2, -32768, 32767);
+            int32_t r_quad = info_clamp_i32((3 * r1) - (3 * r2) + r3, -32768, 32767);
+            int32_t r_ms = info_clamp_i32(l_cur + (r1 - l1), -32768, 32767);
+            int32_t sp = r_lin;
+            uint32_t best_err = st->err_r_lin_ema;
+            if (st->err_r_quad_ema < best_err) {
+                best_err = st->err_r_quad_ema;
+                sp = r_quad;
+            }
+            if (st->err_r_ms_ema <= best_err) {
+                sp = r_ms;
+            }
+            st->last_r_lin = r_lin;
+            st->last_r_quad = r_quad;
+            st->last_r_ms = r_ms;
+            st->last_r_pred = sp;
+            st->pred_s16 = sp;
+            st->pred4 = (uint8_t)((uint32_t)(uint16_t)(int16_t)sp & UINT32_C(0xFF));
+            st->pred_hi_flag = UINT8_C(0);
+        }
+        uint32_t mag = (lane < UINT32_C(2)) ? (st->mag_l_ema >> 4U) : (st->mag_r_ema >> 4U);
+        st->pred_mag_q = (uint8_t)((mag < UINT32_C(8))     ? UINT32_C(0)
+                                   : (mag < UINT32_C(32))  ? UINT32_C(1)
+                                   : (mag < UINT32_C(128)) ? UINT32_C(2)
+                                                           : UINT32_C(3));
+    }
+
+    if (pos >= UINT32_C(1536) && st->bin_ctrl_ema >= UINT32_C(16) &&
+        (st->err_s4_ema * UINT32_C(4)) < (st->err_s1_ema * UINT32_C(3)) &&
+        (st->mag_l_ema >> 4U) < UINT32_C(4096) && (st->mag_r_ema >> 4U) < UINT32_C(4096)) {
+        st->bin_stride4 = UINT8_C(1);
+    } else {
+        st->bin_stride4 = UINT8_C(0);
+    }
 
     /* Update Algorithmic Law Inducers 9b (Affine/Stride mod 256) and 9c (1D CA Rule on W=8) */
     if ((st->flags & INFO_CODEC_FLAG_ALG) != 0U && pos >= 3U) {
@@ -939,6 +1085,32 @@ static void pred_on_byte_boundary(info_codec_ws_t *ws, info_pred_state_t *st, ui
             }
             st->ca32_pred_word = pw32;
             st->ca32_known_word = kw32;
+
+            /* 9d: 32-bit LE Stride / Constant-Diff Inducer */
+            uint32_t w32_le = (uint32_t)st->b4 | ((uint32_t)st->b3 << 8U) |
+                              ((uint32_t)st->b2 << 16U) | ((uint32_t)st->b1 << 24U);
+            if (st->aff32_valid && w32_le == st->aff32_pred_word) {
+                st->aff32_streak++;
+                st->aff32_pred_word = w32_le + st->aff32_step;
+            } else {
+                st->aff32_streak = UINT32_C(0);
+                if (pos >= UINT32_C(12)) {
+                    uint32_t d12 = w32_le - st->aff32_w0;
+                    uint32_t d01 = st->aff32_w0 - st->aff32_w1;
+                    if (d12 != UINT32_C(0) && d12 == d01) {
+                        st->aff32_step = d12;
+                        st->aff32_pred_word = w32_le + d12;
+                        st->aff32_valid = true;
+                        st->aff32_streak = UINT32_C(1);
+                    } else {
+                        st->aff32_valid = false;
+                    }
+                } else {
+                    st->aff32_valid = false;
+                }
+            }
+            st->aff32_w1 = st->aff32_w0;
+            st->aff32_w0 = w32_le;
         }
     }
 
@@ -964,8 +1136,27 @@ static uint32_t pred_predict_bit(info_codec_ws_t *ws, info_pred_state_t *st) {
                                 &st->tag_ord6);
     uint32_t p6 = tagged_lookup(ws->sparse, INFO_WS_SPARSE_SIZE - 1U, st->h_sparse ^ c0m,
                                 &st->idx_sparse, &st->tag_sparse);
-    uint32_t p7 = tagged_lookup(ws->word_tbl, INFO_WS_WORD_SIZE - 1U, st->h_word ^ c0m,
-                                &st->idx_word, &st->tag_word);
+    uint32_t h_p7 = st->h_word ^ c0m;
+    if (st->bin_stride4 != 0U) {
+        uint32_t lo = (c0 ^ (UINT32_C(1) << st->bit_pos)) << (UINT32_C(8) - st->bit_pos);
+        uint32_t mid = lo + (UINT32_C(1) << bp_down);
+        int32_t diff = (int32_t)(int8_t)((uint32_t)st->pred4 - mid);
+        uint32_t sh = (bp_down >= UINT32_C(3)) ? (bp_down - UINT32_C(3)) : UINT32_C(0);
+        int32_t q = info_clamp_i32(info_sar_i32(diff, sh), -15, 15);
+        uint32_t exp_pref = (st->bit_pos == 0U)
+                                ? UINT32_C(1)
+                                : ((UINT32_C(1) << st->bit_pos) |
+                                   ((uint32_t)st->pred4 >> (UINT32_C(8) - st->bit_pos)));
+        uint32_t exact = (c0 == exp_pref) ? UINT32_C(1) : UINT32_C(0);
+        uint32_t lane = st->total_bytes & UINT32_C(3);
+        uint32_t exp_bit = ((uint32_t)st->pred4 >> bp_down) & UINT32_C(1);
+        h_p7 = info_mix_hash32(UINT32_C(0xA55A0000) | (lane << 14U) | (st->bit_pos << 11U) |
+                                   ((uint32_t)st->pred_mag_q << 9U) | (exact << 8U) |
+                                   ((uint32_t)(q + 16) << 3U),
+                               ((uint32_t)st->pred_hi_flag << 1U) | exp_bit);
+    }
+    uint32_t p7 =
+        tagged_lookup(ws->word_tbl, INFO_WS_WORD_SIZE - 1U, h_p7, &st->idx_word, &st->tag_word);
 
     st->logits[0] = info_stretch(p0);
     st->logits[1] = info_stretch(p1);
@@ -1017,6 +1208,12 @@ static uint32_t pred_predict_bit(info_codec_ws_t *ws, info_pred_state_t *st) {
         } else if (st->ca_streak >= 2U && (((uint32_t)st->ca_known_byte >> bp_down) & 1U) != 0U) {
             uint32_t c_pred = ((uint32_t)st->ca_pred_byte >> bp_down) & UINT32_C(1);
             alg_logit = (c_pred != 0U) ? 1950 : -1950;
+            alg_locked = UINT32_C(1);
+        } else if (st->aff32_valid && st->aff32_streak >= 1U) {
+            uint32_t sh32_le = (st->total_bytes & UINT32_C(3)) * UINT32_C(8);
+            uint32_t b32_le = (st->aff32_pred_word >> sh32_le) & UINT32_C(0xFF);
+            uint32_t l_pred = (b32_le >> bp_down) & UINT32_C(1);
+            alg_logit = (l_pred != 0U) ? 1950 : -1950;
             alg_locked = UINT32_C(1);
         }
     }
