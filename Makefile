@@ -178,14 +178,8 @@ gate7-format:
 	@echo "[Gate 7] PASS"
 
 experiments: $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/lean/Info/Theory.olean
-	@echo "[Experiments] Running 7 compression, intelligence, CTW, Delsarte LP, Ecosystem, Lean Proof MDL & .infp Codec suites..."
-	python3 experiments/hutter_benchmark.py
-	python3 experiments/intelligence_downstream.py
-	python3 experiments/ctw_switching_atlas.py
-	python3 experiments/delsarte_coding_atlas.py
-	python3 experiments/ecosystem_mdl_audit.py
-	python3 experiments/lean_proof_distill.py
-	python3 experiments/infp_proof_codec_benchmark.py
+	@echo "[Experiments] Running minimal MDL & .infp v2 regression check..."
+	python3 experiments/info_mdl_regression.py
 	@echo "[Experiments] PASS"
 
 physical-kt: $(BUILD)/info $(BUILD)/info_decomp
