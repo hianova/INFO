@@ -5,6 +5,7 @@ BUILD := build
 LEAN ?= $(or $(shell command -v lean 2>/dev/null),$(HOME)/.elan/bin/lean)
 LEANCHECKER ?= $(or $(shell command -v leanchecker 2>/dev/null),$(HOME)/.elan/bin/leanchecker)
 AR ?= ar
+JOBS ?= 4
 
 ifeq ($(UNAME_S),Darwin)
 LLVM_PREFIX ?= /opt/homebrew/opt/llvm/bin
@@ -43,7 +44,7 @@ INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/
 
 C_SOURCES := include/info.h src/info_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
 
-.PHONY: all clean fmt setup unsetup verify-all verify experiments physical-kt infp-bench \
+.PHONY: all clean fmt setup unsetup verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
 	neural-codec-gpr \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
 	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
@@ -119,14 +120,31 @@ neural-codec-gpr: $(BUILD)/info_neural_codec_ring0.o $(BUILD)/test_info_neural_c
 	@auditor asm $(BUILD)/info_neural_codec_ring0.o --pure-gpr --zero-undef --strict
 	./$(BUILD)/test_info_neural_codec_c17
 
+INFO_THEORY_MODS := Coding Induction Bounds Causal ProofMDL QuantumBounds Theory
+INFO_THEORY_CHECKS := $(patsubst %,$(BUILD)/lean/Info/%.checked,$(INFO_THEORY_MODS))
+
+$(BUILD)/lean/Info/%.checked: $(BUILD)/lean/Info/%.olean
+	LEAN_PATH=$(BUILD)/lean $(LEANCHECKER) Info.$* && touch $@
+
+$(BUILD)/info_axioms.checked: $(INFO_THEORY_CHECKS)
+	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/Theory.lean; then \
+		echo "ERROR: sorry found in Info theory modules"; exit 1; \
+	fi
+	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==143, f"Expected 143 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
+	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
+	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/info_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
+	@touch $@
+
+fast-lean: $(BUILD)/info_axioms.checked
+	@echo "[Gate 0 Incremental] PASS (Info.Theory 143 theorems, 0 sorryAx, 0 ofReduceBool)"
+
 gate0-lean-theory: $(BUILD)/lean/Info/Theory.olean
 	@echo "[Gate 0] Checking 6 pure-theory pillars via leanchecker and axiom audit..."
 	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/Theory.lean; then \
 		echo "ERROR: sorry found in Info theory modules"; exit 1; \
 	fi
-	@for m in Info.Coding Info.Induction Info.Bounds Info.Causal Info.ProofMDL Info.QuantumBounds Info.Theory; do \
-		LEAN_PATH=$(BUILD)/lean $(LEANCHECKER) $$m || exit 1; \
-	done
+	@printf '%s\n' Info.Coding Info.Induction Info.Bounds Info.Causal Info.ProofMDL Info.QuantumBounds Info.Theory | xargs -P $(JOBS) -I {} sh -c 'LEAN_PATH="$(BUILD)/lean" "$(LEANCHECKER)" "$$1" || exit 255' _ {}
 	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==143, f"Expected 143 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
 	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
 	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
@@ -216,6 +234,11 @@ verify-all: gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest
 	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
 	@echo "================================================================"
 	@echo "INFO v1.2.0 — ALL 8 VERIFICATION GATES PASSED"
+	@echo "================================================================"
+
+fast-verify: fast-lean gate1-lean-schema gate3-selftest gate4-cli-audit
+	@echo "================================================================"
+	@echo "INFO v1.2.0 — INCREMENTAL FAST-VERIFY PASSED"
 	@echo "================================================================"
 
 verify: verify-all
