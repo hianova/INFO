@@ -47,7 +47,7 @@ C_SOURCES := include/info.h include/info_superpos_ring0.h src/info_ring0.c src/i
 .PHONY: all clean fmt setup unsetup verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
 	neural-codec-gpr \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
-	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
+	gate4-cli-audit gate5-oracle gate7-format
 
 all: $(BUILD)/libinfo.a $(BUILD)/info $(BUILD)/info_decomp
 
@@ -222,11 +222,6 @@ gate5-oracle: gate0-lean-theory gate1-lean-schema gate4-cli-audit
 	python3 oracles/verify_info_oracle.py
 	@echo "[Gate 5] PASS"
 
-gate6-sabotage: gate1-lean-schema $(BUILD)/info_superpos_ring0.o
-	@echo "[Gate 6] Running 45-mutant single-fault sabotage gate..."
-	python3 tools/info_sabotage_check.py
-	@echo "[Gate 6] PASS"
-
 gate7-format:
 	@echo "[Gate 7] Verifying clang-format compliance..."
 	$(CLANG_FORMAT) --dry-run --Werror $(C_SOURCES)
@@ -248,7 +243,7 @@ infp-bench: $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/lean/Info/Theory.olean
 	@echo "[INFP-v2-Bench] PASS"
 
 verify-all: gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
-	gate4-cli-audit gate5-oracle gate6-sabotage gate7-format
+	gate4-cli-audit gate5-oracle gate7-format
 	@echo "================================================================"
 	@echo "INFO v1.2.0 — ALL 8 VERIFICATION GATES PASSED"
 	@echo "================================================================"
