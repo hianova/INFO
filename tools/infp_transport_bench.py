@@ -84,7 +84,6 @@ def _build_curated_targets(nature_root: Path) -> List[LeanTarget]:
 
     specs: List[Tuple[str, str, str, str, Path, str]] = [
         # --- Wave 3 Certificates (explicitly tracked) ---
-        ("Verify", "SettlementCascade", "SettlementCascade", lp(nature_root / "Verify" / "build" / "lean"), nature_root / "Verify" / "build" / "lean" / "SettlementCascade.olean", "Wave3"),
         ("META", "Meta.WormholeWave3Theory", "Meta.WormholeWave3Theory", lp(nature_root / "META" / "build" / "lean"), nature_root / "META" / "build" / "lean" / "Meta" / "WormholeWave3Theory.olean", "Wave3"),
         ("Crystal", "Crystal.ApnSboxCert", "Crystal.ApnSboxCert", lp(nature_root / "Crystal" / "build" / "lean"), nature_root / "Crystal" / "build" / "lean" / "Crystal" / "ApnSboxCert.olean", "Wave3"),
         ("Crystal", "Crystal.DnfSensitivityCert", "Crystal.DnfSensitivityCert", lp(nature_root / "Crystal" / "build" / "lean"), nature_root / "Crystal" / "build" / "lean" / "Crystal" / "DnfSensitivityCert.olean", "Wave3"),
@@ -105,7 +104,6 @@ def _build_curated_targets(nature_root: Path) -> List[LeanTarget]:
         ("META", "Meta.MetaKernel", "Meta.MetaKernel", lp(nature_root / "META" / "build" / "lean"), nature_root / "META" / "build" / "lean" / "Meta" / "MetaKernel.olean", "Domain"),
         ("META", "Meta.WormholeUnifiedTheory", "Meta.WormholeUnifiedTheory", lp(nature_root / "META" / "build" / "lean"), nature_root / "META" / "build" / "lean" / "Meta" / "WormholeUnifiedTheory.olean", "Domain"),
         ("META", "Meta.WormholeWave4Theory", "Meta.WormholeWave4Theory", lp(nature_root / "META" / "build" / "lean"), nature_root / "META" / "build" / "lean" / "Meta" / "WormholeWave4Theory.olean", "Wave4"),
-        ("Verify", "VerifyCore", "VerifyCore", lp(nature_root / "Verify" / "build" / "lean"), nature_root / "Verify" / "build" / "lean" / "VerifyCore.olean", "Domain"),
         ("LEX", "Lex.LexSoundness", "Lex", lp(nature_root / "LEX" / "build" / "lean"), nature_root / "LEX" / "build" / "lean" / "Lex" / "LexSoundness.olean", "Domain"),
         ("Time", "Time.TimeSoundness", "Time", lp(nature_root / "Time" / "build" / "lean"), nature_root / "Time" / "build" / "lean" / "Time" / "TimeSoundness.olean", "Domain"),
         ("Aegis", "Aegis.AegisTheory", "Aegis", lp(nature_root / "Aegis" / "build" / "lean"), nature_root / "Aegis" / "build" / "lean" / "Aegis" / "AegisTheory.olean", "Domain"),
@@ -135,7 +133,7 @@ def _discover_extra_targets(nature_root: Path, curated: Sequence[LeanTarget]) ->
     umbrella_prefixes = {
         t.prefix for t in curated if "." not in t.prefix and t.prefix not in {
             "EleCert", "EconCert", "EconIbnrAsl", "ChemCert", "MolecularBundle",
-            "PhyGauge", "SettlementCascade", "VerifyCore", "BloomInvariants",
+            "PhyGauge", "BloomInvariants",
             "FrontierCerts", "FleetFrontierCerts", "RoboSafety",
         }
     }
