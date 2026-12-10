@@ -581,6 +581,35 @@ def verify_numeric_and_fast_mdl() -> None:
     print("  [Oracle-Numeric&FastMDL] eval-bpb --fast + eval-numeric (edge INT64_MIN/MAX + quad parity) PASS")
 
 
+def verify_superposition_storage() -> None:
+    c_log = [(2, -1), (0, 3), (-4, 2), (5, 1), (-1, -3), (3, 0)]
+    norm_sum = sum(re * re - re * om + om * om for re, om in c_log)
+    expected_diag = 36 * norm_sum
+    with tempfile.TemporaryDirectory(prefix="inf_oracle_sup_") as td:
+        jp = Path(td) / "superpos.json"
+        res = run_cmd([str(INFO_BIN), "superpos-audit", "--out-json", str(jp)])
+        assert res.returncode == 0, f"superpos-audit failed: {res.stderr}\n{res.stdout}"
+        data = json.loads(jp.read_text(encoding="utf-8"))
+        assert data["ok"] is True
+        assert data["sframe_ok"] is True
+        assert data["sframe_parseval_ok"] is True
+        assert data["sframe_erasure_ok"] is True
+        assert data["dual_roundtrip_ok"] is True
+        assert int(data["walsh_encoded_bytes"]) < int(data["walsh_raw_bytes"])
+        assert int(data["walsh_basis_bytes"]) < int(data["walsh_time_bytes"])
+        assert int(data["gint_encoded_bytes"]) < int(data["gint_raw_bytes"])
+        assert int(data["prng_encoded_bytes"]) >= int(data["prng_raw_bytes"])
+        assert int(data["holo_diag_norm"]) == expected_diag
+        assert int(data["holo_zero_leakage_shards"]) == 3
+        assert int(data["holo_recover_2of3_shards"]) == 3
+        assert int(data["holo_recover_rho_shards"]) == 3
+    print(
+        f"  [Oracle-Superpos] sframe + ISP1 dual-basis ({data['walsh_raw_bytes']}->"
+        f"{data['walsh_encoded_bytes']}B walsh, prng={data['prng_encoded_bytes']}B>=raw) + "
+        f"AME(4,6) (diag={expected_diag}, 3/3 leak0, 3/3 coh/rho rec) PASS"
+    )
+
+
 def main() -> int:
     if not INFO_BIN.is_file():
         print(f"ERROR: missing {INFO_BIN}; run `make all` first.", file=sys.stderr)
@@ -592,7 +621,8 @@ def main() -> int:
     verify_alpha_mdl_oracle()
     verify_physical_kt()
     verify_numeric_and_fast_mdl()
-    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL, physical-Kt, numeric/fast-MDL)")
+    verify_superposition_storage()
+    print("[Gate 5] PASS (SHA-256 decomp, 4/4 classifiers, 5/5 live Lean+leanchecker certs, α-MDL, physical-Kt, numeric/fast-MDL, superposition)")
     return 0
 
 

@@ -1,0 +1,1094 @@
+/-
+  Info.SuperpositionStorage — Information-Theoretic Superposition Storage Theory
+  ================================================================================
+  Pure Lean 4 formalization (`0 sorryAx`, `0 external axioms`, `0 native_decide`, `0 Lean.ofReduceBool`):
+    1. Capacity & No-Cloning Red-Line:
+       - Holevo single-shot classical capacity ceiling (via `pigeonhole_fin_nogo`)
+       - Conjugate Pauli X/Z non-commutation and isometric no-cloning obstruction
+    2. Exact Unitary Parseval & Dual-Basis MDL Advantage:
+       - Exact 8-point Walsh-Hadamard involutivity (`H_8^2 = 8 I_8`) and Parseval equality
+       - Exact Gaussian-integer `Z[i]` 2x2 unitary butterfly (`V†V = 4 I_2`)
+       - Strict dual-basis MDL dominance for dense waves sparse in conjugate Walsh basis
+    3. Superposed Interference Frame Storage:
+       - Linear superposition over orthogonal Walsh-Hadamard slots
+       - Exact keyed projection and bounded-error tolerance under slot perturbation
+    4. Holographic `AME(4,6)` `[[3, 1, 2]]_6` Perfect-Tensor Erasure Storage:
+       - Exact Eisenstein `Z[ω]` encoding over all `c : Fin 6 → EisenInt`
+       - Zero 1-shard leakage across every physical shard (`B`, `G`, `H`)
+       - Exact 2-of-3 erasure recovery across every single-shard erasure
+-/
+import Info.Coding
+import Info.QuantumBounds
+
+namespace Info.SuperpositionStorage
+
+open Info.Coding
+open Info.QuantumBounds
+
+/-! ## 1. Capacity Red-Line & Conjugate No-Cloning Obstruction -/
+
+/-- Single-shot readout of `n` binary basis states cannot losslessly inject `2^n + 1` messages. -/
+theorem holevo_single_shot_capacity_ceiling (n : Nat)
+    (enc : Fin (2 ^ n + 1) → Fin (2 ^ n)) :
+    ¬ Function.Injective enc :=
+  pigeonhole_fin_nogo (2 ^ n + 1) (2 ^ n) (Nat.lt_succ_self (2 ^ n)) enc
+
+def pauliX2 (i j : Fin 2) : GaussInt :=
+  if i ≠ j then GaussInt.one else GaussInt.zero
+
+def pauliZ2 (i j : Fin 2) : GaussInt :=
+  if i = j then (if i.val = 0 then GaussInt.one else GaussInt.neg GaussInt.one)
+  else GaussInt.zero
+
+def matMul2 (A B : Fin 2 → Fin 2 → GaussInt) (i j : Fin 2) : GaussInt :=
+  A i 0 * B 0 j + A i 1 * B 1 j
+
+theorem conjugate_zx_noncommuting :
+    matMul2 pauliX2 pauliZ2 ≠ matMul2 pauliZ2 pauliX2 := by
+  intro h
+  have h01 := congrArg (fun M : Fin 2 → Fin 2 → GaussInt => M 0 1) h
+  revert h01
+  decide
+
+private def ket0 : Fin 2 → GaussInt
+  | ⟨0, _⟩ => GaussInt.one
+  | _      => GaussInt.zero
+
+private def ket1 : Fin 2 → GaussInt
+  | ⟨1, _⟩ => GaussInt.one
+  | _      => GaussInt.zero
+
+private theorem plus_decomp (j : Fin 2) :
+    (GaussInt.one : GaussInt) = GaussInt.one * ket0 j + GaussInt.one * ket1 j := by
+  rcases j with ⟨v, hv⟩
+  match v, hv with
+  | 0, _ => decide +revert
+  | 1, _ => decide +revert
+
+/-- No linear copy map cloning computational basis states (`|0> -> |00>`, `|1> -> |11>`)
+    can simultaneously clone the conjugate superposition `|+> = |0> + |1>` to `|++>`. -/
+theorem conjugate_isometry_no_cloning
+    (V : (Fin 2 → GaussInt) → (Fin 4 → GaussInt))
+    (hLin : ∀ a b ψ₁ ψ₂ i,
+      V (fun j => a * ψ₁ j + b * ψ₂ j) i = a * V ψ₁ i + b * V ψ₂ i)
+    (hCopy0 : V (fun j => if j = 0 then GaussInt.one else GaussInt.zero) =
+      fun k => if k = 0 then GaussInt.one else GaussInt.zero)
+    (hCopy1 : V (fun j => if j = 1 then GaussInt.one else GaussInt.zero) =
+      fun k => if k = 3 then GaussInt.one else GaussInt.zero) :
+    V (fun _ => GaussInt.one) ≠ (fun _ => GaussInt.one) := by
+  intro hEq
+  have hPlus : (fun _ : Fin 2 => GaussInt.one) =
+      (fun j => GaussInt.one * ket0 j + GaussInt.one * ket1 j) := by
+    funext j
+    exact plus_decomp j
+  have h1 := congrArg (fun f : Fin 4 → GaussInt => f ⟨1, by decide⟩) hEq
+  rw [hPlus, hLin GaussInt.one GaussInt.one ket0 ket1 ⟨1, by decide⟩] at h1
+  have hk0 : ket0 = (fun j : Fin 2 => if j = 0 then GaussInt.one else GaussInt.zero) := by
+    funext j
+    rcases j with ⟨v, hv⟩
+    match v, hv with
+    | 0, _ => rfl
+    | 1, _ => rfl
+  have hk1 : ket1 = (fun j : Fin 2 => if j = 1 then GaussInt.one else GaussInt.zero) := by
+    funext j
+    rcases j with ⟨v, hv⟩
+    match v, hv with
+    | 0, _ => rfl
+    | 1, _ => rfl
+  rw [hk0, hk1, hCopy0, hCopy1] at h1
+  revert h1
+  decide
+
+/-! ## 2. Exact Unitary Parseval & Dual-Basis MDL Advantage -/
+
+def walshSign8 (k j : Fin 8) : Int :=
+  let m := Nat.land k.val j.val
+  if (((m >>> 2) + (m >>> 1) + m) % 2) = 0 then 1 else -1
+
+def fwht8 (x : Fin 8 → Int) (k : Fin 8) : Int :=
+  sumFin 8 (fun j => walshSign8 k j * x j)
+
+theorem walsh8_row_orthogonality :
+    ∀ a b : Fin 8,
+      sumFin 8 (fun j => walshSign8 a j * walshSign8 b j) = if a = b then 8 else 0 := by
+  decide
+
+private theorem walshSign8_symm : ∀ a b : Fin 8, walshSign8 a b = walshSign8 b a := by
+  decide
+
+private theorem fin8_cases_s (x : Fin 8) :
+    x = 0 ∨ x = 1 ∨ x = 2 ∨ x = 3 ∨ x = 4 ∨ x = 5 ∨ x = 6 ∨ x = 7 := by
+  rcases x with ⟨v, hv⟩
+  match v, hv with
+  | 0, _ => exact Or.inl rfl
+  | 1, _ => exact Or.inr (Or.inl rfl)
+  | 2, _ => exact Or.inr (Or.inr (Or.inl rfl))
+  | 3, _ => exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+  | 4, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+  | 5, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))
+  | 6, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
+  | 7, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))))
+
+private theorem sumFin8_delta (i : Fin 8) (f : Fin 8 → Int) :
+    sumFin 8 (fun j => (if i = j then (8 : Int) else 0) * f j) = 8 * f i := by
+  rcases fin8_cases_s i with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simp [sumFin] <;> omega
+
+theorem fwht8_involutive_scaled (x : Fin 8 → Int) (i : Fin 8) :
+    fwht8 (fwht8 x) i = 8 * x i := by
+  unfold fwht8
+  have hEx :
+      sumFin 8 (fun k => walshSign8 i k * sumFin 8 (fun j => walshSign8 k j * x j)) =
+      sumFin 8 (fun k => sumFin 8 (fun j => (walshSign8 i k * walshSign8 k j) * x j)) := by
+    congr 1
+    funext k
+    calc
+      walshSign8 i k * sumFin 8 (fun j => walshSign8 k j * x j)
+        = sumFin 8 (fun j => walshSign8 i k * (walshSign8 k j * x j)) :=
+            (sumFin_mul_left 8 (walshSign8 i k) (fun j => walshSign8 k j * x j)).symm
+      _ = sumFin 8 (fun j => (walshSign8 i k * walshSign8 k j) * x j) := by
+            congr 1
+            funext j
+            exact (Int.mul_assoc (walshSign8 i k) (walshSign8 k j) (x j)).symm
+  rw [hEx, sumFin_swap]
+  have hFactor :
+      sumFin 8 (fun j => sumFin 8 (fun k => (walshSign8 i k * walshSign8 k j) * x j)) =
+      sumFin 8 (fun j => (if i = j then (8 : Int) else 0) * x j) := by
+    congr 1
+    funext j
+    rw [sumFin_mul_right]
+    have hOrth :
+        sumFin 8 (fun k => walshSign8 i k * walshSign8 k j) =
+        sumFin 8 (fun k => walshSign8 i k * walshSign8 j k) := by
+      congr 1
+      funext k
+      rw [walshSign8_symm k j]
+    rw [hOrth, walsh8_row_orthogonality i j]
+  rw [hFactor, sumFin8_delta i x]
+
+theorem fwht8_parseval_exact (x : Fin 8 → Int) :
+    sumFin 8 (fun k => fwht8 x k * fwht8 x k) = 8 * sumFin 8 (fun j => x j * x j) := by
+  have hRow : ∀ k : Fin 8,
+      fwht8 x k * fwht8 x k = sumFin 8 (fun j => (walshSign8 k j * fwht8 x k) * x j) := by
+    intro k
+    calc
+      fwht8 x k * fwht8 x k
+        = fwht8 x k * sumFin 8 (fun j => walshSign8 k j * x j) := rfl
+      _ = sumFin 8 (fun j => fwht8 x k * (walshSign8 k j * x j)) :=
+            (sumFin_mul_left 8 (fwht8 x k) (fun j => walshSign8 k j * x j)).symm
+      _ = sumFin 8 (fun j => (walshSign8 k j * fwht8 x k) * x j) := by
+            congr 1
+            funext j
+            rw [← Int.mul_assoc, Int.mul_comm (fwht8 x k) (walshSign8 k j)]
+  have hExpand :
+      sumFin 8 (fun k => fwht8 x k * fwht8 x k) =
+      sumFin 8 (fun k => sumFin 8 (fun j => (walshSign8 k j * fwht8 x k) * x j)) := by
+    congr 1
+    funext k
+    exact hRow k
+  rw [hExpand, sumFin_swap]
+  have hColl :
+      sumFin 8 (fun j => sumFin 8 (fun k => (walshSign8 k j * fwht8 x k) * x j)) =
+      sumFin 8 (fun j => 8 * (x j * x j)) := by
+    congr 1
+    funext j
+    rw [sumFin_mul_right]
+    have hSym :
+        sumFin 8 (fun k => walshSign8 k j * fwht8 x k) = fwht8 (fwht8 x) j := by
+      unfold fwht8
+      congr 1
+      funext k
+      rw [walshSign8_symm k j]
+    rw [hSym, fwht8_involutive_scaled x j, Int.mul_assoc]
+  rw [hColl, sumFin_mul_left]
+
+def gintNormSq (z : GaussInt) : Int :=
+  z.re * z.re + z.im * z.im
+
+def gintButterfly2 (p : GaussInt × GaussInt) : GaussInt × GaussInt :=
+  let a := p.1
+  let b := p.2
+  let aPlus : GaussInt := ⟨a.re - a.im, a.re + a.im⟩
+  let bMinus : GaussInt := ⟨b.re + b.im, b.im - b.re⟩
+  let aMinus : GaussInt := ⟨a.re + a.im, a.im - a.re⟩
+  let bPlus : GaussInt := ⟨b.re - b.im, b.re + b.im⟩
+  (aPlus + bMinus, aMinus + bPlus)
+
+def gintButterfly2Adj (p : GaussInt × GaussInt) : GaussInt × GaussInt :=
+  let a := p.1
+  let b := p.2
+  let aPlus : GaussInt := ⟨a.re - a.im, a.re + a.im⟩
+  let bMinus : GaussInt := ⟨b.re + b.im, b.im - b.re⟩
+  let aMinus : GaussInt := ⟨a.re + a.im, a.im - a.re⟩
+  let bPlus : GaussInt := ⟨b.re - b.im, b.re + b.im⟩
+  (aMinus + bPlus, aPlus + bMinus)
+
+private theorem gAdd_def (a b : GaussInt) : a + b = GaussInt.add a b := rfl
+
+theorem gintButterfly2_unitary_scaled (x y : GaussInt) :
+    gintButterfly2Adj (gintButterfly2 (x, y)) = (GaussInt.smul 4 x, GaussInt.smul 4 y) := by
+  rcases x with ⟨xr, xi⟩
+  rcases y with ⟨yr, yi⟩
+  simp only [gintButterfly2, gintButterfly2Adj, gAdd_def, GaussInt.add, GaussInt.smul,
+    Prod.mk.injEq, GaussInt.mk.injEq]
+  exact ⟨⟨by omega, by omega⟩, ⟨by omega, by omega⟩⟩
+
+private theorem sq_cancel_bridge (a b c d : Int) :
+    ((a - b) + (c + d)) * ((a - b) + (c + d)) +
+    ((a + b) + (d - c)) * ((a + b) + (d - c)) +
+    (((a + b) + (c - d)) * ((a + b) + (c - d)) +
+     ((b - a) + (c + d)) * ((b - a) + (c + d))) =
+    4 * (a * a + b * b + (c * c + d * d)) := by
+  have hL :
+      ((a - b) + (c + d)) * ((a - b) + (c + d)) +
+      ((a + b) + (d - c)) * ((a + b) + (d - c)) +
+      (((a + b) + (c - d)) * ((a + b) + (c - d)) +
+       ((b - a) + (c + d)) * ((b - a) + (c + d))) =
+      4 * (a * a) + 4 * (b * b) + 4 * (c * c) + 4 * (d * d) := by
+    simp only [Int.add_mul, Int.mul_add, Int.sub_mul, Int.mul_sub]
+    have hc1 : a * b = b * a := Int.mul_comm a b
+    have hc2 : a * c = c * a := Int.mul_comm a c
+    have hc3 : a * d = d * a := Int.mul_comm a d
+    have hc4 : b * c = c * b := Int.mul_comm b c
+    have hc5 : b * d = d * b := Int.mul_comm b d
+    have hc6 : c * d = d * c := Int.mul_comm c d
+    omega
+  rw [hL]
+  simp only [Int.mul_add]
+  omega
+
+theorem gintButterfly2_norm_preserved (x y : GaussInt) :
+    gintNormSq (gintButterfly2 (x, y)).1 + gintNormSq (gintButterfly2 (x, y)).2 =
+      4 * (gintNormSq x + gintNormSq y) := by
+  rcases x with ⟨xr, xi⟩
+  rcases y with ⟨yr, yi⟩
+  simp only [gintButterfly2, gAdd_def, GaussInt.add, gintNormSq]
+  exact sq_cancel_bridge xr xi yr yi
+
+def nnz8 (x : Fin 8 → Int) : Nat :=
+  (List.finRange 8).foldl (fun acc i => if x i = 0 then acc else acc + 1) 0
+
+def waveVec8 (j : Fin 8) : Int :=
+  walshSign8 ⟨5, by decide⟩ j
+
+theorem dual_basis_mdl_strict_dominance (cSym bHdr : Nat) (hHdr : bHdr < 7 * cSym) :
+    nnz8 waveVec8 = 8 ∧
+    nnz8 (fwht8 waveVec8) = 1 ∧
+    bHdr + nnz8 (fwht8 waveVec8) * cSym < nnz8 waveVec8 * cSym := by
+  have h1 : nnz8 waveVec8 = 8 := by decide
+  have h2 : nnz8 (fwht8 waveVec8) = 1 := by decide
+  refine ⟨h1, h2, ?_⟩
+  rw [h1, h2]
+  omega
+
+/-! ## 3. Superposed Interference Frame Storage -/
+
+def sframeEncode8 (vals : Fin 8 → Int) (slot : Fin 8) : Int :=
+  sumFin 8 (fun k => vals k * walshSign8 k slot)
+
+def sframeProject8 (frame : Fin 8 → Int) (key : Fin 8) : Int :=
+  sumFin 8 (fun slot => walshSign8 key slot * frame slot)
+
+theorem sframe8_exact_projection (vals : Fin 8 → Int) (key : Fin 8) :
+    sframeProject8 (sframeEncode8 vals) key = 8 * vals key := by
+  have hEq : sframeEncode8 vals = fwht8 vals := by
+    funext slot
+    unfold sframeEncode8 fwht8
+    congr 1
+    funext k
+    rw [walshSign8_symm k slot, Int.mul_comm]
+  rw [hEq]
+  exact fwht8_involutive_scaled vals key
+
+theorem sframe8_linear_superposition (f1 f2 : Fin 8 → Int) (key : Fin 8) :
+    sframeProject8 (fun s => f1 s + f2 s) key = sframeProject8 f1 key + sframeProject8 f2 key := by
+  unfold sframeProject8
+  have hAdd :
+      sumFin 8 (fun slot => walshSign8 key slot * (f1 slot + f2 slot)) =
+      sumFin 8 (fun slot => walshSign8 key slot * f1 slot + walshSign8 key slot * f2 slot) := by
+    congr 1
+    funext slot
+    exact Int.mul_add (walshSign8 key slot) (f1 slot) (f2 slot)
+  rw [hAdd, sumFin_add]
+
+private theorem walshSign8_cases (k s : Fin 8) : walshSign8 k s = 1 ∨ walshSign8 k s = -1 := by
+  unfold walshSign8
+  dsimp only
+  split <;> simp
+
+private theorem int_abs_bounds (z : Int) : -(z.natAbs : Int) ≤ z ∧ z ≤ (z.natAbs : Int) := by
+  cases z <;> omega
+
+private theorem walsh_err_bounds (k s : Fin 8) (e : Int) :
+    -(e.natAbs : Int) ≤ walshSign8 k s * e ∧ walshSign8 k s * e ≤ (e.natAbs : Int) := by
+  have hb := int_abs_bounds e
+  rcases walshSign8_cases k s with h | h <;> rw [h] <;> omega
+
+theorem sframe8_noise_perturbation_bound (f e : Fin 8 → Int) (key : Fin 8) (B : Int)
+    (hB : sumFin 8 (fun s => (e s).natAbs) ≤ B) :
+    -B ≤ sframeProject8 (fun s => f s + e s) key - sframeProject8 f key ∧
+      sframeProject8 (fun s => f s + e s) key - sframeProject8 f key ≤ B := by
+  have hDiff :
+      sframeProject8 (fun s => f s + e s) key - sframeProject8 f key =
+      sframeProject8 e key := by
+    rw [sframe8_linear_superposition f e key]
+    omega
+  rw [hDiff]
+  unfold sframeProject8
+  have hSumAbs :
+      sumFin 8 (fun s => -(e s).natAbs) = -sumFin 8 (fun s => (e s).natAbs) := by
+    have hZ : sumFin 8 (fun s => -(e s).natAbs) =
+        sumFin 8 (fun s => (-1 : Int) * (e s).natAbs) := by
+      congr 1
+      funext s
+      omega
+    rw [hZ, sumFin_mul_left]
+    omega
+  have hHi : sumFin 8 (fun s => walshSign8 key s * e s) ≤ sumFin 8 (fun s => (e s).natAbs) :=
+    sumFin_mono 8 _ _ (fun s => (walsh_err_bounds key s (e s)).2)
+  have hLo : sumFin 8 (fun s => -(e s).natAbs) ≤ sumFin 8 (fun s => walshSign8 key s * e s) :=
+    sumFin_mono 8 _ _ (fun s => (walsh_err_bounds key s (e s)).1)
+  rw [hSumAbs] at hLo
+  omega
+
+/-! ## 4. Holographic `AME(4,6)` `[[3, 1, 2]]_6` Perfect-Tensor Erasure Storage -/
+
+structure EisenInt where
+  re : Int
+  om : Int
+  deriving DecidableEq, Repr
+
+def eZero : EisenInt := ⟨0, 0⟩
+def eOne : EisenInt := ⟨1, 0⟩
+def eAdd (x y : EisenInt) : EisenInt := ⟨x.re + y.re, x.om + y.om⟩
+def eMul (x y : EisenInt) : EisenInt :=
+  ⟨x.re * y.re - x.om * y.om, x.re * y.om + x.om * y.re - x.om * y.om⟩
+def eConj (x : EisenInt) : EisenInt := ⟨x.re - x.om, -x.om⟩
+def eSmul (k : Int) (x : EisenInt) : EisenInt := ⟨k * x.re, k * x.om⟩
+def eNorm (x : EisenInt) : Int := x.re * x.re - x.re * x.om + x.om * x.om
+
+def sum6 {α : Type} (add : α → α → α) (f : Fin 6 → α) : α :=
+  add (add (add (add (add (f 0) (f 1)) (f 2)) (f 3)) (f 4)) (f 5)
+
+def uBlockFast (a f g : Nat) : EisenInt :=
+  match a % 6, f % 6, g % 6 with
+  | 0, 0, 0 => ⟨3, 0⟩   | 0, 0, 1 => ⟨1, -1⟩  | 0, 0, 2 => ⟨0, 0⟩   | 0, 0, 3 => ⟨1, 2⟩   | 0, 0, 4 => ⟨-3, -3⟩ | 0, 0, _ => ⟨4, 2⟩
+  | 0, 1, 0 => ⟨-1, 1⟩  | 0, 1, 1 => ⟨-3, 0⟩  | 0, 1, 2 => ⟨2, -2⟩  | 0, 1, 3 => ⟨-3, -3⟩ | 0, 1, 4 => ⟨-1, -2⟩ | 0, 1, _ => ⟨0, 0⟩
+  | 0, 2, 0 => ⟨-3, -3⟩ | 0, 2, 1 => ⟨1, -1⟩  | 0, 2, 2 => ⟨0, 0⟩   | 0, 2, 3 => ⟨1, -1⟩  | 0, 2, 4 => ⟨-3, -3⟩ | 0, 2, _ => ⟨-2, 2⟩
+  | 0, 3, 0 => ⟨-1, -2⟩ | 0, 3, 1 => ⟨3, 3⟩   | 0, 3, 2 => ⟨2, -2⟩  | 0, 3, 3 => ⟨3, 0⟩   | 0, 3, 4 => ⟨-1, 1⟩  | 0, 3, _ => ⟨0, 0⟩
+  | 0, 4, 0 => ⟨-3, -3⟩ | 0, 4, 1 => ⟨1, 2⟩   | 0, 4, 2 => ⟨0, 0⟩   | 0, 4, 3 => ⟨1, -1⟩  | 0, 4, 4 => ⟨3, 0⟩   | 0, 4, _ => ⟨4, 2⟩
+  | 0, _, 0 => ⟨-1, 1⟩  | 0, _, 1 => ⟨3, 3⟩   | 0, _, 2 => ⟨2, 4⟩   | 0, _, 3 => ⟨-3, -3⟩ | 0, _, 4 => ⟨-1, 1⟩  | 0, _, _ => ⟨0, 0⟩
+  | 1, 0, 0 => ⟨1, -1⟩  | 1, 0, 1 => ⟨0, 0⟩   | 1, 0, 2 => ⟨1, 2⟩   | 1, 0, 3 => ⟨-3, -3⟩ | 1, 0, 4 => ⟨4, 2⟩   | 1, 0, _ => ⟨3, 0⟩
+  | 1, 1, 0 => ⟨-3, 0⟩  | 1, 1, 1 => ⟨2, -2⟩  | 1, 1, 2 => ⟨-3, -3⟩ | 1, 1, 3 => ⟨-1, -2⟩ | 1, 1, 4 => ⟨0, 0⟩   | 1, 1, _ => ⟨-1, 1⟩
+  | 1, 2, 0 => ⟨1, -1⟩  | 1, 2, 1 => ⟨0, 0⟩   | 1, 2, 2 => ⟨1, -1⟩  | 1, 2, 3 => ⟨-3, -3⟩ | 1, 2, 4 => ⟨-2, 2⟩  | 1, 2, _ => ⟨-3, -3⟩
+  | 1, 3, 0 => ⟨3, 3⟩   | 1, 3, 1 => ⟨2, -2⟩  | 1, 3, 2 => ⟨3, 0⟩   | 1, 3, 3 => ⟨-1, 1⟩  | 1, 3, 4 => ⟨0, 0⟩   | 1, 3, _ => ⟨-1, -2⟩
+  | 1, 4, 0 => ⟨1, 2⟩   | 1, 4, 1 => ⟨0, 0⟩   | 1, 4, 2 => ⟨1, -1⟩  | 1, 4, 3 => ⟨3, 0⟩   | 1, 4, 4 => ⟨4, 2⟩   | 1, 4, _ => ⟨-3, -3⟩
+  | 1, _, 0 => ⟨3, 3⟩   | 1, _, 1 => ⟨2, 4⟩   | 1, _, 2 => ⟨-3, -3⟩ | 1, _, 3 => ⟨-1, 1⟩  | 1, _, 4 => ⟨0, 0⟩   | 1, _, _ => ⟨-1, 1⟩
+  | 2, 0, 0 => ⟨0, 0⟩   | 2, 0, 1 => ⟨1, 2⟩   | 2, 0, 2 => ⟨-3, -3⟩ | 2, 0, 3 => ⟨4, 2⟩   | 2, 0, 4 => ⟨3, 0⟩   | 2, 0, _ => ⟨1, -1⟩
+  | 2, 1, 0 => ⟨2, -2⟩  | 2, 1, 1 => ⟨-3, -3⟩ | 2, 1, 2 => ⟨-1, -2⟩ | 2, 1, 3 => ⟨0, 0⟩   | 2, 1, 4 => ⟨-1, 1⟩  | 2, 1, _ => ⟨-3, 0⟩
+  | 2, 2, 0 => ⟨0, 0⟩   | 2, 2, 1 => ⟨1, -1⟩  | 2, 2, 2 => ⟨-3, -3⟩ | 2, 2, 3 => ⟨-2, 2⟩  | 2, 2, 4 => ⟨-3, -3⟩ | 2, 2, _ => ⟨1, -1⟩
+  | 2, 3, 0 => ⟨2, -2⟩  | 2, 3, 1 => ⟨3, 0⟩   | 2, 3, 2 => ⟨-1, 1⟩  | 2, 3, 3 => ⟨0, 0⟩   | 2, 3, 4 => ⟨-1, -2⟩ | 2, 3, _ => ⟨3, 3⟩
+  | 2, 4, 0 => ⟨0, 0⟩   | 2, 4, 1 => ⟨1, -1⟩  | 2, 4, 2 => ⟨3, 0⟩   | 2, 4, 3 => ⟨4, 2⟩   | 2, 4, 4 => ⟨-3, -3⟩ | 2, 4, _ => ⟨1, 2⟩
+  | 2, _, 0 => ⟨2, 4⟩   | 2, _, 1 => ⟨-3, -3⟩ | 2, _, 2 => ⟨-1, 1⟩  | 2, _, 3 => ⟨0, 0⟩   | 2, _, 4 => ⟨-1, 1⟩  | 2, _, _ => ⟨3, 3⟩
+  | 3, 0, 0 => ⟨1, 2⟩   | 3, 0, 1 => ⟨-3, -3⟩ | 3, 0, 2 => ⟨4, 2⟩   | 3, 0, 3 => ⟨3, 0⟩   | 3, 0, 4 => ⟨1, -1⟩  | 3, 0, _ => ⟨0, 0⟩
+  | 3, 1, 0 => ⟨-3, -3⟩ | 3, 1, 1 => ⟨-1, -2⟩ | 3, 1, 2 => ⟨0, 0⟩   | 3, 1, 3 => ⟨-1, 1⟩  | 3, 1, 4 => ⟨-3, 0⟩  | 3, 1, _ => ⟨2, -2⟩
+  | 3, 2, 0 => ⟨1, -1⟩  | 3, 2, 1 => ⟨-3, -3⟩ | 3, 2, 2 => ⟨-2, 2⟩  | 3, 2, 3 => ⟨-3, -3⟩ | 3, 2, 4 => ⟨1, -1⟩  | 3, 2, _ => ⟨0, 0⟩
+  | 3, 3, 0 => ⟨3, 0⟩   | 3, 3, 1 => ⟨-1, 1⟩  | 3, 3, 2 => ⟨0, 0⟩   | 3, 3, 3 => ⟨-1, -2⟩ | 3, 3, 4 => ⟨3, 3⟩   | 3, 3, _ => ⟨2, -2⟩
+  | 3, 4, 0 => ⟨1, -1⟩  | 3, 4, 1 => ⟨3, 0⟩   | 3, 4, 2 => ⟨4, 2⟩   | 3, 4, 3 => ⟨-3, -3⟩ | 3, 4, 4 => ⟨1, 2⟩   | 3, 4, _ => ⟨0, 0⟩
+  | 3, _, 0 => ⟨-3, -3⟩ | 3, _, 1 => ⟨-1, 1⟩  | 3, _, 2 => ⟨0, 0⟩   | 3, _, 3 => ⟨-1, 1⟩  | 3, _, 4 => ⟨3, 3⟩   | 3, _, _ => ⟨2, 4⟩
+  | 4, 0, 0 => ⟨-3, -3⟩ | 4, 0, 1 => ⟨4, 2⟩   | 4, 0, 2 => ⟨3, 0⟩   | 4, 0, 3 => ⟨1, -1⟩  | 4, 0, 4 => ⟨0, 0⟩   | 4, 0, _ => ⟨1, 2⟩
+  | 4, 1, 0 => ⟨-1, -2⟩ | 4, 1, 1 => ⟨0, 0⟩   | 4, 1, 2 => ⟨-1, 1⟩  | 4, 1, 3 => ⟨-3, 0⟩  | 4, 1, 4 => ⟨2, -2⟩  | 4, 1, _ => ⟨-3, -3⟩
+  | 4, 2, 0 => ⟨-3, -3⟩ | 4, 2, 1 => ⟨-2, 2⟩  | 4, 2, 2 => ⟨-3, -3⟩ | 4, 2, 3 => ⟨1, -1⟩  | 4, 2, 4 => ⟨0, 0⟩   | 4, 2, _ => ⟨1, -1⟩
+  | 4, 3, 0 => ⟨-1, 1⟩  | 4, 3, 1 => ⟨0, 0⟩   | 4, 3, 2 => ⟨-1, -2⟩ | 4, 3, 3 => ⟨3, 3⟩   | 4, 3, 4 => ⟨2, -2⟩  | 4, 3, _ => ⟨3, 0⟩
+  | 4, 4, 0 => ⟨3, 0⟩   | 4, 4, 1 => ⟨4, 2⟩   | 4, 4, 2 => ⟨-3, -3⟩ | 4, 4, 3 => ⟨1, 2⟩   | 4, 4, 4 => ⟨0, 0⟩   | 4, 4, _ => ⟨1, -1⟩
+  | 4, _, 0 => ⟨-1, 1⟩  | 4, _, 1 => ⟨0, 0⟩   | 4, _, 2 => ⟨-1, 1⟩  | 4, _, 3 => ⟨3, 3⟩   | 4, _, 4 => ⟨2, 4⟩   | 4, _, _ => ⟨-3, -3⟩
+  | _, 0, 0 => ⟨4, 2⟩   | _, 0, 1 => ⟨3, 0⟩   | _, 0, 2 => ⟨1, -1⟩  | _, 0, 3 => ⟨0, 0⟩   | _, 0, 4 => ⟨1, 2⟩   | _, 0, _ => ⟨-3, -3⟩
+  | _, 1, 0 => ⟨0, 0⟩   | _, 1, 1 => ⟨-1, 1⟩  | _, 1, 2 => ⟨-3, 0⟩  | _, 1, 3 => ⟨2, -2⟩  | _, 1, 4 => ⟨-3, -3⟩ | _, 1, _ => ⟨-1, -2⟩
+  | _, 2, 0 => ⟨-2, 2⟩  | _, 2, 1 => ⟨-3, -3⟩ | _, 2, 2 => ⟨1, -1⟩  | _, 2, 3 => ⟨0, 0⟩   | _, 2, 4 => ⟨1, -1⟩  | _, 2, _ => ⟨-3, -3⟩
+  | _, 3, 0 => ⟨0, 0⟩   | _, 3, 1 => ⟨-1, -2⟩ | _, 3, 2 => ⟨3, 3⟩   | _, 3, 3 => ⟨2, -2⟩  | _, 3, 4 => ⟨3, 0⟩   | _, 3, _ => ⟨-1, 1⟩
+  | _, 4, 0 => ⟨4, 2⟩   | _, 4, 1 => ⟨-3, -3⟩ | _, 4, 2 => ⟨1, 2⟩   | _, 4, 3 => ⟨0, 0⟩   | _, 4, 4 => ⟨1, -1⟩  | _, 4, _ => ⟨3, 0⟩
+  | _, _, 0 => ⟨0, 0⟩   | _, _, 1 => ⟨-1, 1⟩  | _, _, 2 => ⟨3, 3⟩   | _, _, 3 => ⟨2, 4⟩   | _, _, 4 => ⟨-3, -3⟩ | _, _, _ => ⟨-1, 1⟩
+
+def T_ame46 (a b g h : Fin 6) : EisenInt :=
+  if h.val = (a.val + b.val + g.val) % 6 then
+    uBlockFast a.val ((a.val + b.val) % 6) g.val
+  else
+    eZero
+
+def holoEncode (c : Fin 6 → EisenInt) (b g h : Fin 6) : EisenInt :=
+  sum6 eAdd fun a => eMul (c a) (T_ame46 a b g h)
+
+def rhoShardB (c : Fin 6 → EisenInt) (b1 b2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun g => sum6 eAdd fun h => eMul (holoEncode c b1 g h) (eConj (holoEncode c b2 g h))
+
+def rhoShardG (c : Fin 6 → EisenInt) (g1 g2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun h => eMul (holoEncode c b g1 h) (eConj (holoEncode c b g2 h))
+
+def rhoShardH (c : Fin 6 → EisenInt) (h1 h2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun g => eMul (holoEncode c b g h1) (eConj (holoEncode c b g h2))
+
+def recoverEraseB (c : Fin 6 → EisenInt) (a b b_env : Fin 6) : EisenInt :=
+  sum6 eAdd fun g => sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (holoEncode c b_env g h)
+
+def recoverEraseG (c : Fin 6 → EisenInt) (a g g_env : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (holoEncode c b g_env h)
+
+def recoverEraseH (c : Fin 6 → EisenInt) (a h h_env : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun g => eMul (eConj (T_ame46 a b g h)) (holoEncode c b g h_env)
+
+def normSum6 (c : Fin 6 → EisenInt) : Int :=
+  sum6 (· + ·) fun a => eNorm (c a)
+
+private theorem eAdd_comm (x y : EisenInt) : eAdd x y = eAdd y x := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; simp [eAdd]; omega
+
+private theorem eAdd_assoc (x y z : EisenInt) : eAdd (eAdd x y) z = eAdd x (eAdd y z) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; rcases z with ⟨e, f⟩; simp [eAdd]; omega
+
+private theorem eAdd_zeroL (x : EisenInt) : eAdd eZero x = x := by
+  rcases x with ⟨a, b⟩; simp [eAdd, eZero]
+
+private theorem eAdd_zeroR (x : EisenInt) : eAdd x eZero = x := by
+  rcases x with ⟨a, b⟩; simp [eAdd, eZero]
+
+private theorem eMul_zeroL (x : EisenInt) : eMul eZero x = eZero := by
+  rcases x with ⟨a, b⟩; simp [eMul, eZero]
+
+private theorem eMul_zeroR (x : EisenInt) : eMul x eZero = eZero := by
+  rcases x with ⟨a, b⟩; simp [eMul, eZero]
+
+private theorem eConj_zero : eConj eZero = eZero := rfl
+
+private theorem eConj_add (x y : EisenInt) : eConj (eAdd x y) = eAdd (eConj x) (eConj y) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; simp [eConj, eAdd]; omega
+
+private theorem eConj_mul (x y : EisenInt) : eConj (eMul x y) = eMul (eConj x) (eConj y) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩
+  simp only [eConj, eMul, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.mul_sub, Int.sub_mul, Int.neg_mul, Int.mul_neg]
+    omega
+  · simp only [Int.mul_sub, Int.sub_mul, Int.neg_mul, Int.mul_neg]
+    omega
+
+private theorem eMul_addL (x y z : EisenInt) : eMul (eAdd x y) z = eAdd (eMul x z) (eMul y z) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; rcases z with ⟨e, f⟩
+  simp only [eAdd, eMul, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.add_mul]
+    omega
+  · simp only [Int.add_mul]
+    omega
+
+private theorem eMul_addR (x y z : EisenInt) : eMul x (eAdd y z) = eAdd (eMul x y) (eMul x z) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; rcases z with ⟨e, f⟩
+  simp only [eAdd, eMul, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.mul_add]
+    omega
+  · simp only [Int.mul_add]
+    omega
+
+private theorem eMul_assoc (x y z : EisenInt) : eMul (eMul x y) z = eMul x (eMul y z) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩; rcases z with ⟨e, f⟩
+  simp only [eMul, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.mul_sub, Int.sub_mul, Int.mul_add, Int.add_mul, Int.mul_assoc]
+    omega
+  · simp only [Int.mul_sub, Int.sub_mul, Int.mul_add, Int.add_mul, Int.mul_assoc]
+    omega
+
+private theorem eMul_comm (x y : EisenInt) : eMul x y = eMul y x := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩
+  simp only [eMul, EisenInt.mk.injEq]
+  have h1 : a * c = c * a := Int.mul_comm a c
+  have h2 : b * d = d * b := Int.mul_comm b d
+  have h3 : a * d = d * a := Int.mul_comm a d
+  have h4 : b * c = c * b := Int.mul_comm b c
+  exact ⟨by omega, by omega⟩
+
+private theorem eMul_conj_self (x : EisenInt) : eMul x (eConj x) = ⟨eNorm x, 0⟩ := by
+  rcases x with ⟨a, b⟩
+  simp only [eMul, eConj, eNorm, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.mul_sub, Int.mul_neg]
+    have h1 : a * b = b * a := Int.mul_comm a b
+    omega
+  · simp only [Int.mul_neg, Int.mul_sub]
+    have h1 : a * b = b * a := Int.mul_comm a b
+    omega
+
+private theorem eMul_36 (x : EisenInt) : eMul x ⟨36, 0⟩ = eSmul 36 x := by
+  rcases x with ⟨a, b⟩
+  simp [eMul, eSmul, Int.mul_comm]
+
+private theorem sum6_mul_left (x : EisenInt) (f : Fin 6 → EisenInt) :
+    eMul x (sum6 eAdd f) = sum6 eAdd (fun i => eMul x (f i)) := by
+  simp only [sum6, eMul_addR]
+
+private theorem sum6_mul_right (f : Fin 6 → EisenInt) (x : EisenInt) :
+    eMul (sum6 eAdd f) x = sum6 eAdd (fun i => eMul (f i) x) := by
+  simp only [sum6, eMul_addL]
+
+private theorem sum6_eConj (f : Fin 6 → EisenInt) :
+    eConj (sum6 eAdd f) = sum6 eAdd (fun i => eConj (f i)) := by
+  simp only [sum6, eConj_add]
+
+private theorem sum6_add_distrib (f g : Fin 6 → EisenInt) :
+    sum6 eAdd (fun j => eAdd (f j) (g j)) = eAdd (sum6 eAdd f) (sum6 eAdd g) := by
+  simp only [sum6, eAdd, EisenInt.mk.injEq]
+  exact ⟨by omega, by omega⟩
+
+private theorem sum6_swap (h : Fin 6 → Fin 6 → EisenInt) :
+    sum6 eAdd (fun i => sum6 eAdd (fun j => h i j)) =
+    sum6 eAdd (fun j => sum6 eAdd (fun i => h i j)) := by
+  have s01 : eAdd (sum6 eAdd (h 0)) (sum6 eAdd (h 1)) =
+      sum6 eAdd (fun j => eAdd (h 0 j) (h 1 j)) := (sum6_add_distrib (h 0) (h 1)).symm
+  have s02 : eAdd (sum6 eAdd (fun j => eAdd (h 0 j) (h 1 j))) (sum6 eAdd (h 2)) =
+      sum6 eAdd (fun j => eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) :=
+    (sum6_add_distrib (fun j => eAdd (h 0 j) (h 1 j)) (h 2)).symm
+  have s03 : eAdd (sum6 eAdd (fun j => eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j))) (sum6 eAdd (h 3)) =
+      sum6 eAdd (fun j => eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) :=
+    (sum6_add_distrib (fun j => eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3)).symm
+  have s04 : eAdd (sum6 eAdd (fun j => eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j))) (sum6 eAdd (h 4)) =
+      sum6 eAdd (fun j => eAdd (eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) (h 4 j)) :=
+    (sum6_add_distrib (fun j => eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) (h 4)).symm
+  have s05 : eAdd (sum6 eAdd (fun j => eAdd (eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) (h 4 j))) (sum6 eAdd (h 5)) =
+      sum6 eAdd (fun j => eAdd (eAdd (eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) (h 4 j)) (h 5 j)) :=
+    (sum6_add_distrib (fun j => eAdd (eAdd (eAdd (eAdd (h 0 j) (h 1 j)) (h 2 j)) (h 3 j)) (h 4 j)) (h 5)).symm
+  change eAdd (eAdd (eAdd (eAdd (eAdd (sum6 eAdd (h 0)) (sum6 eAdd (h 1))) (sum6 eAdd (h 2))) (sum6 eAdd (h 3))) (sum6 eAdd (h 4))) (sum6 eAdd (h 5)) = _
+  rw [s01, s02, s03, s04, s05]
+  rfl
+
+private theorem sum6_4_swap (k : Fin 6 → Fin 6 → Fin 6 → Fin 6 → EisenInt) :
+    (sum6 eAdd fun i => sum6 eAdd fun j => sum6 eAdd fun u => sum6 eAdd fun v => k i j u v) =
+    (sum6 eAdd fun u => sum6 eAdd fun v => sum6 eAdd fun i => sum6 eAdd fun j => k i j u v) := by
+  have h1 :
+      (sum6 eAdd fun i => sum6 eAdd fun j => sum6 eAdd fun u => sum6 eAdd fun v => k i j u v) =
+      (sum6 eAdd fun i => sum6 eAdd fun u => sum6 eAdd fun j => sum6 eAdd fun v => k i j u v) :=
+    congrArg (sum6 eAdd) (funext fun i => sum6_swap (fun j u => sum6 eAdd fun v => k i j u v))
+  have h2 :
+      (sum6 eAdd fun i => sum6 eAdd fun u => sum6 eAdd fun j => sum6 eAdd fun v => k i j u v) =
+      (sum6 eAdd fun u => sum6 eAdd fun i => sum6 eAdd fun j => sum6 eAdd fun v => k i j u v) :=
+    sum6_swap (fun i u => sum6 eAdd fun j => sum6 eAdd fun v => k i j u v)
+  have h3 :
+      (sum6 eAdd fun u => sum6 eAdd fun i => sum6 eAdd fun j => sum6 eAdd fun v => k i j u v) =
+      (sum6 eAdd fun u => sum6 eAdd fun i => sum6 eAdd fun v => sum6 eAdd fun j => k i j u v) :=
+    congrArg (sum6 eAdd) (funext fun u =>
+      congrArg (sum6 eAdd) (funext fun i => sum6_swap (fun j v => k i j u v)))
+  have h4 :
+      (sum6 eAdd fun u => sum6 eAdd fun i => sum6 eAdd fun v => sum6 eAdd fun j => k i j u v) =
+      (sum6 eAdd fun u => sum6 eAdd fun v => sum6 eAdd fun i => sum6 eAdd fun j => k i j u v) :=
+    congrArg (sum6 eAdd) (funext fun u => sum6_swap (fun i v => sum6 eAdd fun j => k i j u v))
+  exact Eq.trans h1 (Eq.trans h2 (Eq.trans h3 h4))
+
+private theorem fin6_cases_s (x : Fin 6) :
+    x = 0 ∨ x = 1 ∨ x = 2 ∨ x = 3 ∨ x = 4 ∨ x = 5 := by
+  rcases x with ⟨v, hv⟩
+  match v, hv with
+  | 0, _ => exact Or.inl rfl
+  | 1, _ => exact Or.inr (Or.inl rfl)
+  | 2, _ => exact Or.inr (Or.inr (Or.inl rfl))
+  | 3, _ => exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+  | 4, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
+  | 5, _ => exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl))))
+
+private theorem sum6_eAdd_zero_else (f : Fin 6 → EisenInt) (k0 : Fin 6)
+    (hz : ∀ k : Fin 6, k ≠ k0 → f k = eZero) :
+    sum6 eAdd f = f k0 := by
+  rcases fin6_cases_s k0 with rfl | rfl | rfl | rfl | rfl | rfl
+  · simp [sum6, hz 1 (by decide), hz 2 (by decide), hz 3 (by decide), hz 4 (by decide), hz 5 (by decide), eAdd_zeroR]
+  · simp [sum6, hz 0 (by decide), hz 2 (by decide), hz 3 (by decide), hz 4 (by decide), hz 5 (by decide), eAdd_zeroL, eAdd_zeroR]
+  · simp [sum6, hz 0 (by decide), hz 1 (by decide), hz 3 (by decide), hz 4 (by decide), hz 5 (by decide), eAdd_zeroL, eAdd_zeroR]
+  · simp [sum6, hz 0 (by decide), hz 1 (by decide), hz 2 (by decide), hz 4 (by decide), hz 5 (by decide), eAdd_zeroL, eAdd_zeroR]
+  · simp [sum6, hz 0 (by decide), hz 1 (by decide), hz 2 (by decide), hz 3 (by decide), hz 5 (by decide), eAdd_zeroL, eAdd_zeroR]
+  · simp [sum6, hz 0 (by decide), hz 1 (by decide), hz 2 (by decide), hz 3 (by decide), hz 4 (by decide), eAdd_zeroL]
+
+private theorem sum6_eAdd_all_zero (f : Fin 6 → EisenInt) (hz : ∀ k : Fin 6, f k = eZero) :
+    sum6 eAdd f = eZero := by
+  simp [sum6, hz, eAdd_zeroL]
+
+private theorem sum6_norm_pack (c : Fin 6 → EisenInt) :
+    sum6 eAdd (fun a => ⟨36 * eNorm (c a), 0⟩) = ⟨36 * normSum6 c, 0⟩ := by
+  simp only [sum6, eAdd, normSum6, EisenInt.mk.injEq]
+  exact ⟨by omega, rfl⟩
+
+private def kernelB (b1 b2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun g => sum6 eAdd fun h => eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h))
+
+private def kernelB6 (b1 b2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun g =>
+    let h : Fin 6 := ⟨(a1.val + b1.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h))
+
+private theorem kernelB_eq_sparse (b1 b2 a1 a2 : Fin 6) :
+    kernelB b1 b2 a1 a2 = kernelB6 b1 b2 a1 a2 := by
+  unfold kernelB kernelB6
+  congr 1
+  funext g
+  let h0 : Fin 6 := ⟨(a1.val + b1.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ h0 (fun h hh => ?_)
+  have hNe : h.val ≠ (a1.val + b1.val + g.val) % 6 := fun heq => hh (Fin.ext heq)
+  simp [T_ame46, hNe, eMul_zeroL]
+
+private theorem kernelB6_exact :
+    ∀ b1 b2 a1 a2 : Fin 6,
+      kernelB6 b1 b2 a1 a2 = if b1 = b2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem kernelB_exact (b1 b2 a1 a2 : Fin 6) :
+    kernelB b1 b2 a1 a2 = if b1 = b2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  rw [kernelB_eq_sparse, kernelB6_exact]
+
+private theorem rhoShardB_factor (c : Fin 6 → EisenInt) (b1 b2 : Fin 6) :
+    rhoShardB c b1 b2 =
+      sum6 eAdd (fun a1 => sum6 eAdd (fun a2 => eMul (eMul (c a1) (eConj (c a2))) (kernelB b1 b2 a1 a2))) := by
+  unfold rhoShardB holoEncode
+  have h1 :
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (sum6 eAdd fun a1 => eMul (c a1) (T_ame46 a1 b1 g h))
+             (eConj (sum6 eAdd fun a2 => eMul (c a2) (T_ame46 a2 b2 g h)))) =
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) := by
+    congr 1; funext g; congr 1; funext h
+    rw [sum6_eConj, sum6_mul_right]
+    congr 1; funext a1
+    rw [sum6_mul_left]
+    congr 1; funext a2
+    rw [eConj_mul, ← eMul_assoc, eMul_assoc (c a1) (T_ame46 a1 b1 g h) (eConj (c a2)),
+        eMul_comm (T_ame46 a1 b1 g h) (eConj (c a2)), ← eMul_assoc, eMul_assoc (eMul (c a1) (eConj (c a2)))]
+  rw [h1]
+  rw [sum6_4_swap (fun g h a1 a2 =>
+    eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h))))]
+  congr 1; funext a1
+  congr 1; funext a2
+  unfold kernelB
+  have hPull :
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) =
+      (sum6 eAdd fun g =>
+        eMul (eMul (c a1) (eConj (c a2))) (sum6 eAdd fun h => eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) := by
+    congr 1; funext g; rw [sum6_mul_left]
+  rw [hPull, sum6_mul_left]
+
+/-- Exact 1-shard reduced density matrix on shard `B` equals maximally mixed `36 * ||c||^2 I_6`. -/
+theorem holo_ame46_zero_leakage_B (c : Fin 6 → EisenInt) (b1 b2 : Fin 6) :
+    rhoShardB c b1 b2 = if b1 = b2 then ⟨36 * normSum6 c, 0⟩ else eZero := by
+  rw [rhoShardB_factor]
+  by_cases hb : b1 = b2
+  · simp only [hb, ↓reduceIte]
+    have hDiag :
+        (sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (kernelB b2 b2 a1 a2)) =
+        sum6 eAdd fun a1 => ⟨36 * eNorm (c a1), 0⟩ := by
+      congr 1; funext a1
+      rw [sum6_eAdd_zero_else _ a1 (fun a2 ha2 => by
+        rw [kernelB_exact]
+        simp [ha2.symm, eMul_zeroR])]
+      rw [kernelB_exact]
+      simp only [true_and, ↓reduceIte, eMul_conj_self]
+      simp [eMul, Int.mul_comm]
+    rw [hDiag, sum6_norm_pack]
+  · simp only [hb, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a1 => sum6_eAdd_all_zero _ (fun a2 => ?_))
+    rw [kernelB_exact]
+    simp [hb, eMul_zeroR]
+
+private def kernelG (g1 g2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun h => eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h))
+
+private def kernelG6 (g1 g2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b =>
+    let h : Fin 6 := ⟨(a1.val + b.val + g1.val) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h))
+
+private theorem kernelG_eq_sparse (g1 g2 a1 a2 : Fin 6) :
+    kernelG g1 g2 a1 a2 = kernelG6 g1 g2 a1 a2 := by
+  unfold kernelG kernelG6
+  congr 1
+  funext b
+  let h0 : Fin 6 := ⟨(a1.val + b.val + g1.val) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ h0 (fun h hh => ?_)
+  have hNe : h.val ≠ (a1.val + b.val + g1.val) % 6 := fun heq => hh (Fin.ext heq)
+  simp [T_ame46, hNe, eMul_zeroL]
+
+private theorem kernelG6_exact :
+    ∀ g1 g2 a1 a2 : Fin 6,
+      kernelG6 g1 g2 a1 a2 = if g1 = g2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem kernelG_exact (g1 g2 a1 a2 : Fin 6) :
+    kernelG g1 g2 a1 a2 = if g1 = g2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  rw [kernelG_eq_sparse, kernelG6_exact]
+
+private theorem rhoShardG_factor (c : Fin 6 → EisenInt) (g1 g2 : Fin 6) :
+    rhoShardG c g1 g2 =
+      sum6 eAdd (fun a1 => sum6 eAdd (fun a2 => eMul (eMul (c a1) (eConj (c a2))) (kernelG g1 g2 a1 a2))) := by
+  unfold rhoShardG holoEncode
+  have h1 :
+      (sum6 eAdd fun b => sum6 eAdd fun h =>
+        eMul (sum6 eAdd fun a1 => eMul (c a1) (T_ame46 a1 b g1 h))
+             (eConj (sum6 eAdd fun a2 => eMul (c a2) (T_ame46 a2 b g2 h)))) =
+      (sum6 eAdd fun b => sum6 eAdd fun h =>
+        sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h)))) := by
+    congr 1; funext b; congr 1; funext h
+    rw [sum6_eConj, sum6_mul_right]
+    congr 1; funext a1
+    rw [sum6_mul_left]
+    congr 1; funext a2
+    rw [eConj_mul, ← eMul_assoc, eMul_assoc (c a1) (T_ame46 a1 b g1 h) (eConj (c a2)),
+        eMul_comm (T_ame46 a1 b g1 h) (eConj (c a2)), ← eMul_assoc, eMul_assoc (eMul (c a1) (eConj (c a2)))]
+  rw [h1]
+  rw [sum6_4_swap (fun b h a1 a2 =>
+    eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h))))]
+  congr 1; funext a1
+  congr 1; funext a2
+  unfold kernelG
+  have hPull :
+      (sum6 eAdd fun b => sum6 eAdd fun h =>
+        eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h)))) =
+      (sum6 eAdd fun b =>
+        eMul (eMul (c a1) (eConj (c a2))) (sum6 eAdd fun h => eMul (T_ame46 a1 b g1 h) (eConj (T_ame46 a2 b g2 h)))) := by
+    congr 1; funext b; rw [sum6_mul_left]
+  rw [hPull, sum6_mul_left]
+
+/-- Exact 1-shard reduced density matrix on shard `G` equals maximally mixed `36 * ||c||^2 I_6`. -/
+theorem holo_ame46_zero_leakage_G (c : Fin 6 → EisenInt) (g1 g2 : Fin 6) :
+    rhoShardG c g1 g2 = if g1 = g2 then ⟨36 * normSum6 c, 0⟩ else eZero := by
+  rw [rhoShardG_factor]
+  by_cases hg : g1 = g2
+  · simp only [hg, ↓reduceIte]
+    have hDiag :
+        (sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (kernelG g2 g2 a1 a2)) =
+        sum6 eAdd fun a1 => ⟨36 * eNorm (c a1), 0⟩ := by
+      congr 1; funext a1
+      rw [sum6_eAdd_zero_else _ a1 (fun a2 ha2 => by
+        rw [kernelG_exact]
+        simp [ha2.symm, eMul_zeroR])]
+      rw [kernelG_exact]
+      simp only [true_and, ↓reduceIte, eMul_conj_self]
+      simp [eMul, Int.mul_comm]
+    rw [hDiag, sum6_norm_pack]
+  · simp only [hg, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a1 => sum6_eAdd_all_zero _ (fun a2 => ?_))
+    rw [kernelG_exact]
+    simp [hg, eMul_zeroR]
+
+private def kernelH (h1 h2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun g => eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2))
+
+private def kernelH6 (h1 h2 a1 a2 : Fin 6) : EisenInt :=
+  sum6 eAdd fun b =>
+    let g : Fin 6 := ⟨(6 + h1.val - (a1.val + b.val) % 6) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2))
+
+private theorem mod_add_sub6 (a b g h : Fin 6) :
+    h.val ≠ (a.val + b.val + g.val) % 6 → g.val ≠ (6 + h.val - (a.val + b.val) % 6) % 6 := by
+  intro h1 h2
+  have ha := a.isLt
+  have hb := b.isLt
+  have hg := g.isLt
+  have hh := h.isLt
+  omega
+
+private theorem kernelH_eq_sparse (h1 h2 a1 a2 : Fin 6) :
+    kernelH h1 h2 a1 a2 = kernelH6 h1 h2 a1 a2 := by
+  unfold kernelH kernelH6
+  congr 1
+  funext b
+  let g0 : Fin 6 := ⟨(6 + h1.val - (a1.val + b.val) % 6) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ g0 (fun g hg => ?_)
+  have hNeG : g.val ≠ (6 + h1.val - (a1.val + b.val) % 6) % 6 := fun heq => hg (Fin.ext heq)
+  have hNeH : h1.val ≠ (a1.val + b.val + g.val) % 6 := fun heq => hNeG (by
+    have := a1.isLt; have := b.isLt; have := g.isLt; have := h1.isLt; omega)
+  simp [T_ame46, hNeH, eMul_zeroL]
+
+private theorem kernelH6_exact :
+    ∀ h1 h2 a1 a2 : Fin 6,
+      kernelH6 h1 h2 a1 a2 = if h1 = h2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem kernelH_exact (h1 h2 a1 a2 : Fin 6) :
+    kernelH h1 h2 a1 a2 = if h1 = h2 ∧ a1 = a2 then ⟨36, 0⟩ else eZero := by
+  rw [kernelH_eq_sparse, kernelH6_exact]
+
+private theorem rhoShardH_factor (c : Fin 6 → EisenInt) (h1 h2 : Fin 6) :
+    rhoShardH c h1 h2 =
+      sum6 eAdd (fun a1 => sum6 eAdd (fun a2 => eMul (eMul (c a1) (eConj (c a2))) (kernelH h1 h2 a1 a2))) := by
+  unfold rhoShardH holoEncode
+  have hStep1 :
+      (sum6 eAdd fun b => sum6 eAdd fun g =>
+        eMul (sum6 eAdd fun a1 => eMul (c a1) (T_ame46 a1 b g h1))
+             (eConj (sum6 eAdd fun a2 => eMul (c a2) (T_ame46 a2 b g h2)))) =
+      (sum6 eAdd fun b => sum6 eAdd fun g =>
+        sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2)))) := by
+    congr 1; funext b; congr 1; funext g
+    rw [sum6_eConj, sum6_mul_right]
+    congr 1; funext a1
+    rw [sum6_mul_left]
+    congr 1; funext a2
+    rw [eConj_mul, ← eMul_assoc, eMul_assoc (c a1) (T_ame46 a1 b g h1) (eConj (c a2)),
+        eMul_comm (T_ame46 a1 b g h1) (eConj (c a2)), ← eMul_assoc, eMul_assoc (eMul (c a1) (eConj (c a2)))]
+  rw [hStep1]
+  rw [sum6_4_swap (fun b g a1 a2 =>
+    eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2))))]
+  congr 1; funext a1
+  congr 1; funext a2
+  unfold kernelH
+  have hPull :
+      (sum6 eAdd fun b => sum6 eAdd fun g =>
+        eMul (eMul (c a1) (eConj (c a2))) (eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2)))) =
+      (sum6 eAdd fun b =>
+        eMul (eMul (c a1) (eConj (c a2))) (sum6 eAdd fun g => eMul (T_ame46 a1 b g h1) (eConj (T_ame46 a2 b g h2)))) := by
+    congr 1; funext b; rw [sum6_mul_left]
+  rw [hPull, sum6_mul_left]
+
+/-- Exact 1-shard reduced density matrix on shard `H` equals maximally mixed `36 * ||c||^2 I_6`. -/
+theorem holo_ame46_zero_leakage_H (c : Fin 6 → EisenInt) (h1 h2 : Fin 6) :
+    rhoShardH c h1 h2 = if h1 = h2 then ⟨36 * normSum6 c, 0⟩ else eZero := by
+  rw [rhoShardH_factor]
+  by_cases hh : h1 = h2
+  · simp only [hh, ↓reduceIte]
+    have hDiag :
+        (sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (c a1) (eConj (c a2))) (kernelH h2 h2 a1 a2)) =
+        sum6 eAdd fun a1 => ⟨36 * eNorm (c a1), 0⟩ := by
+      congr 1; funext a1
+      rw [sum6_eAdd_zero_else _ a1 (fun a2 ha2 => by
+        rw [kernelH_exact]
+        simp [ha2.symm, eMul_zeroR])]
+      rw [kernelH_exact]
+      simp only [true_and, ↓reduceIte, eMul_conj_self]
+      simp [eMul, Int.mul_comm]
+    rw [hDiag, sum6_norm_pack]
+  · simp only [hh, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a1 => sum6_eAdd_all_zero _ (fun a2 => ?_))
+    rw [kernelH_exact]
+    simp [hh, eMul_zeroR]
+
+private def recKernelB (a b b_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun g => sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h)
+
+private def recKernelB6 (a b b_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun g =>
+    let h : Fin 6 := ⟨(a.val + b.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h)
+
+private theorem recKernelB_eq_sparse (a b b_env a' : Fin 6) :
+    recKernelB a b b_env a' = recKernelB6 a b b_env a' := by
+  unfold recKernelB recKernelB6
+  congr 1
+  funext g
+  let h0 : Fin 6 := ⟨(a.val + b.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ h0 (fun h hh => ?_)
+  have hNe : h.val ≠ (a.val + b.val + g.val) % 6 := fun heq => hh (Fin.ext heq)
+  simp [T_ame46, hNe, eConj_zero, eMul_zeroL]
+
+private theorem recKernelB6_exact :
+    ∀ a b b_env a' : Fin 6,
+      recKernelB6 a b b_env a' = if a = a' ∧ b = b_env then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem recKernelB_exact (a b b_env a' : Fin 6) :
+    recKernelB a b b_env a' = if a = a' ∧ b = b_env then ⟨36, 0⟩ else eZero := by
+  rw [recKernelB_eq_sparse, recKernelB6_exact]
+
+/-- Exact 2-of-3 erasure recovery using surviving shards `(G, H)` when shard `B` is erased. -/
+theorem holo_ame46_recover_erase_B (c : Fin 6 → EisenInt) (a b b_env : Fin 6) :
+    recoverEraseB c a b b_env = if b = b_env then eSmul 36 (c a) else eZero := by
+  unfold recoverEraseB holoEncode
+  have h1 :
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b_env g h))) =
+      sum6 eAdd fun a' => eMul (c a') (recKernelB a b b_env a') := by
+    have hDist :
+        (sum6 eAdd fun g => sum6 eAdd fun h =>
+          eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b_env g h))) =
+        (sum6 eAdd fun g => sum6 eAdd fun h =>
+          sum6 eAdd fun a' => eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h))) := by
+      congr 1; funext g; congr 1; funext h
+      rw [sum6_mul_left]
+      congr 1; funext a'
+      rw [← eMul_assoc, eMul_comm (eConj (T_ame46 a b g h)) (c a'), eMul_assoc]
+    rw [hDist]
+    have hSw :
+        (sum6 eAdd fun g => sum6 eAdd fun h => sum6 eAdd fun a' =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h))) =
+        (sum6 eAdd fun g => sum6 eAdd fun a' => sum6 eAdd fun h =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h))) := by
+      congr 1; funext g; exact sum6_swap _
+    rw [hSw, sum6_swap]
+    congr 1; funext a'
+    unfold recKernelB
+    have hPull :
+        (sum6 eAdd fun g => sum6 eAdd fun h =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h))) =
+        (sum6 eAdd fun g => eMul (c a') (sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b_env g h))) := by
+      congr 1; funext g; rw [sum6_mul_left]
+    rw [hPull, sum6_mul_left]
+  rw [h1]
+  by_cases hb : b = b_env
+  · simp only [hb, ↓reduceIte]
+    rw [sum6_eAdd_zero_else _ a (fun a' ha' => by
+      rw [recKernelB_exact]
+      simp [ha'.symm, eMul_zeroR])]
+    rw [recKernelB_exact]
+    simp only [and_self, ↓reduceIte, eMul_36]
+  · simp only [hb, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a' => ?_)
+    rw [recKernelB_exact]
+    simp [hb, eMul_zeroR]
+
+private def recKernelG (a g g_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h)
+
+private def recKernelG6 (a g g_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b =>
+    let h : Fin 6 := ⟨(a.val + b.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h)
+
+private theorem recKernelG_eq_sparse (a g g_env a' : Fin 6) :
+    recKernelG a g g_env a' = recKernelG6 a g g_env a' := by
+  unfold recKernelG recKernelG6
+  congr 1
+  funext b
+  let h0 : Fin 6 := ⟨(a.val + b.val + g.val) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ h0 (fun h hh => ?_)
+  have hNe : h.val ≠ (a.val + b.val + g.val) % 6 := fun heq => hh (Fin.ext heq)
+  simp [T_ame46, hNe, eConj_zero, eMul_zeroL]
+
+private theorem recKernelG6_exact :
+    ∀ a g g_env a' : Fin 6,
+      recKernelG6 a g g_env a' = if a = a' ∧ g = g_env then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem recKernelG_exact (a g g_env a' : Fin 6) :
+    recKernelG a g g_env a' = if a = a' ∧ g = g_env then ⟨36, 0⟩ else eZero := by
+  rw [recKernelG_eq_sparse, recKernelG6_exact]
+
+/-- Exact 2-of-3 erasure recovery using surviving shards `(B, H)` when shard `G` is erased. -/
+theorem holo_ame46_recover_erase_G (c : Fin 6 → EisenInt) (a g g_env : Fin 6) :
+    recoverEraseG c a g g_env = if g = g_env then eSmul 36 (c a) else eZero := by
+  unfold recoverEraseG holoEncode
+  have h1 :
+      (sum6 eAdd fun b => sum6 eAdd fun h =>
+        eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b g_env h))) =
+      sum6 eAdd fun a' => eMul (c a') (recKernelG a g g_env a') := by
+    have hDist :
+        (sum6 eAdd fun b => sum6 eAdd fun h =>
+          eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b g_env h))) =
+        (sum6 eAdd fun b => sum6 eAdd fun h =>
+          sum6 eAdd fun a' => eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h))) := by
+      congr 1; funext b; congr 1; funext h
+      rw [sum6_mul_left]
+      congr 1; funext a'
+      rw [← eMul_assoc, eMul_comm (eConj (T_ame46 a b g h)) (c a'), eMul_assoc]
+    rw [hDist]
+    have hSw :
+        (sum6 eAdd fun b => sum6 eAdd fun h => sum6 eAdd fun a' =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h))) =
+        (sum6 eAdd fun b => sum6 eAdd fun a' => sum6 eAdd fun h =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h))) := by
+      congr 1; funext b; exact sum6_swap _
+    rw [hSw, sum6_swap]
+    congr 1; funext a'
+    unfold recKernelG
+    have hPull :
+        (sum6 eAdd fun b => sum6 eAdd fun h =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h))) =
+        (sum6 eAdd fun b => eMul (c a') (sum6 eAdd fun h => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g_env h))) := by
+      congr 1; funext b; rw [sum6_mul_left]
+    rw [hPull, sum6_mul_left]
+  rw [h1]
+  by_cases hg : g = g_env
+  · simp only [hg, ↓reduceIte]
+    rw [sum6_eAdd_zero_else _ a (fun a' ha' => by
+      rw [recKernelG_exact]
+      simp [ha'.symm, eMul_zeroR])]
+    rw [recKernelG_exact]
+    simp only [and_self, ↓reduceIte, eMul_36]
+  · simp only [hg, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a' => ?_)
+    rw [recKernelG_exact]
+    simp [hg, eMul_zeroR]
+
+private def recKernelH (a h h_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun g => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env)
+
+private def recKernelH6 (a h h_env a' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b =>
+    let g : Fin 6 := ⟨(6 + h.val - (a.val + b.val) % 6) % 6, Nat.mod_lt _ (by omega)⟩
+    eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env)
+
+private theorem recKernelH_eq_sparse (a h h_env a' : Fin 6) :
+    recKernelH a h h_env a' = recKernelH6 a h h_env a' := by
+  unfold recKernelH recKernelH6
+  congr 1
+  funext b
+  let g0 : Fin 6 := ⟨(6 + h.val - (a.val + b.val) % 6) % 6, Nat.mod_lt _ (by omega)⟩
+  refine sum6_eAdd_zero_else _ g0 (fun g hg => ?_)
+  have hNeG : g.val ≠ (6 + h.val - (a.val + b.val) % 6) % 6 := fun heq => hg (Fin.ext heq)
+  have hNeH : h.val ≠ (a.val + b.val + g.val) % 6 := fun heq => hNeG (by
+    have := a.isLt; have := b.isLt; have := g.isLt; have := h.isLt; omega)
+  simp [T_ame46, hNeH, eConj_zero, eMul_zeroL]
+
+private theorem recKernelH6_exact :
+    ∀ a h h_env a' : Fin 6,
+      recKernelH6 a h h_env a' = if a = a' ∧ h = h_env then ⟨36, 0⟩ else eZero := by
+  decide
+
+private theorem recKernelH_exact (a h h_env a' : Fin 6) :
+    recKernelH a h h_env a' = if a = a' ∧ h = h_env then ⟨36, 0⟩ else eZero := by
+  rw [recKernelH_eq_sparse, recKernelH6_exact]
+
+/-- Exact 2-of-3 erasure recovery using surviving shards `(B, G)` when shard `H` is erased. -/
+theorem holo_ame46_recover_erase_H (c : Fin 6 → EisenInt) (a h h_env : Fin 6) :
+    recoverEraseH c a h h_env = if h = h_env then eSmul 36 (c a) else eZero := by
+  unfold recoverEraseH holoEncode
+  have h1 :
+      (sum6 eAdd fun b => sum6 eAdd fun g =>
+        eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b g h_env))) =
+      sum6 eAdd fun a' => eMul (c a') (recKernelH a h h_env a') := by
+    have hDist :
+        (sum6 eAdd fun b => sum6 eAdd fun g =>
+          eMul (eConj (T_ame46 a b g h)) (sum6 eAdd fun a' => eMul (c a') (T_ame46 a' b g h_env))) =
+        (sum6 eAdd fun b => sum6 eAdd fun g =>
+          sum6 eAdd fun a' => eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env))) := by
+      congr 1; funext b; congr 1; funext g
+      rw [sum6_mul_left]
+      congr 1; funext a'
+      rw [← eMul_assoc, eMul_comm (eConj (T_ame46 a b g h)) (c a'), eMul_assoc]
+    rw [hDist]
+    have hSw :
+        (sum6 eAdd fun b => sum6 eAdd fun g => sum6 eAdd fun a' =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env))) =
+        (sum6 eAdd fun b => sum6 eAdd fun a' => sum6 eAdd fun g =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env))) := by
+      congr 1; funext b; exact sum6_swap _
+    rw [hSw, sum6_swap]
+    congr 1; funext a'
+    unfold recKernelH
+    have hPull :
+        (sum6 eAdd fun b => sum6 eAdd fun g =>
+          eMul (c a') (eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env))) =
+        (sum6 eAdd fun b => eMul (c a') (sum6 eAdd fun g => eMul (eConj (T_ame46 a b g h)) (T_ame46 a' b g h_env))) := by
+      congr 1; funext b; rw [sum6_mul_left]
+    rw [hPull, sum6_mul_left]
+  rw [h1]
+  by_cases hh : h = h_env
+  · simp only [hh, ↓reduceIte]
+    rw [sum6_eAdd_zero_else _ a (fun a' ha' => by
+      rw [recKernelH_exact]
+      simp [ha'.symm, eMul_zeroR])]
+    rw [recKernelH_exact]
+    simp only [and_self, ↓reduceIte, eMul_36]
+  · simp only [hh, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a' => ?_)
+    rw [recKernelH_exact]
+    simp [hh, eMul_zeroR]
+
+end Info.SuperpositionStorage
