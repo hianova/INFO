@@ -92,7 +92,6 @@ def _build_curated_targets(nature_root: Path) -> List[LeanTarget]:
         # --- Core & Domain Pure-Init Libraries ---
         ("INFO", "Info.Theory", "Info", str(nature_root / "INFO" / "build" / "lean"), nature_root / "INFO" / "build" / "lean" / "Info" / "Theory.olean", "Core"),
         ("FLOW", "Flow.Math", "Flow", flow_lp, nature_root / "FLOW" / "build" / "lean" / "Flow" / "Math.olean", "Core"),
-        ("FLOW", "Flow.SboxCertBundle", "Flow.SboxCertBundle", flow_lp, nature_root / "FLOW" / "build" / "lean" / "Flow" / "SboxCertBundle.olean", "Core"),
         ("SOUND", "Sound.Theory", "Sound", lp(nature_root / "SOUND" / "build" / "lean"), nature_root / "SOUND" / "build" / "lean" / "Sound" / "Theory.olean", "Domain"),
         ("PHY", "Phy.Noether", "Phy", lp(nature_root / "PHY" / "build" / "lean"), nature_root / "PHY" / "build" / "lean" / "Phy" / "Noether.olean", "Domain"),
         ("PHY", "Phy.HigherDimFrontier", "Phy.HigherDimFrontier", lp(nature_root / "PHY" / "build" / "lean"), nature_root / "PHY" / "build" / "lean" / "Phy" / "HigherDimFrontier.olean", "Domain"),
