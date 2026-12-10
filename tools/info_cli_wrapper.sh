@@ -11,7 +11,6 @@ INFO — Algorithmic Information Theory & Structural MDL Audit CLI
 High-Level Ecosystem & Code Audit (Python):
   info audit <dir...> [opts]        Structural MDL cross-repo/intra-repo redundancy audit
   info history [opts]               Git history ΔMDL & artifact drift audit
-  info sabotage [opts]              45-mutant single-fault Ring-0 integrity check
   info distill [opts]               Lean proof distillation & MDL benchmark
   info physical-kt [opts]           Physical-cost Levin Kt & Law-MDL evaluator
   info infp-bench [opts]            Fleet-wide .infp v2 Proof-DAG transport benchmark
@@ -91,10 +90,6 @@ case "${1}" in
     history)
         shift
         exec python3 "${INFO_HOME}/tools/info_history_audit.py" "$@"
-        ;;
-    sabotage)
-        shift
-        exec python3 "${INFO_HOME}/tools/info_sabotage_check.py" "$@"
         ;;
     distill)
         shift
