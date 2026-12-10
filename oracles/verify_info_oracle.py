@@ -603,9 +603,12 @@ def verify_superposition_storage() -> None:
         assert int(data["holo_zero_leakage_shards"]) == 3
         assert int(data["holo_recover_2of3_shards"]) == 3
         assert int(data["holo_recover_rho_shards"]) == 3
+        assert data["sroute_exact_ok"] is True
+        assert data["sroute_erasure_ok"] is True
+        assert int(data["sroute_hops"]) == 2
     print(
-        f"  [Oracle-Superpos] sframe + ISP1 dual-basis ({data['walsh_raw_bytes']}->"
-        f"{data['walsh_encoded_bytes']}B walsh, prng={data['prng_encoded_bytes']}B>=raw) + "
+        f"  [Oracle-Superpos] sframe + sroute (2-hop & erasure) + ISP1 dual-basis ("
+        f"{data['walsh_raw_bytes']}->{data['walsh_encoded_bytes']}B walsh, prng={data['prng_encoded_bytes']}B>=raw) + "
         f"AME(4,6) (diag={expected_diag}, 3/3 leak0, 3/3 coh/rho rec) PASS"
     )
 

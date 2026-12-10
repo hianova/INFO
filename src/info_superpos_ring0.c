@@ -218,6 +218,50 @@ bool info_sframe_parseval_verify(const info_sframe_t *sf, uint64_t *out_time_e_l
     return freq_e == (time_e * (flow_u_u128)sf->n);
 }
 
+bool info_sroute_bind(info_sframe_t *sf, uint32_t key, uint32_t next_hop, int64_t payload) {
+    if (sf == NULL || sf->n == 0U || sf->n > INFO_SFRAME_MAX_N || key >= sf->n ||
+        next_hop >= sf->n) {
+        return false;
+    }
+    flow_gint_t v = {(int64_t)next_hop, payload};
+    return info_sframe_superpose(sf, key, v);
+}
+
+bool info_sroute_hop(const info_sframe_t *sf, uint32_t start_key, uint32_t max_hops,
+                     bool fault_tolerant, info_sroute_res_t *out) {
+    if (sf == NULL || out == NULL || sf->n == 0U || sf->n > INFO_SFRAME_MAX_N ||
+        start_key >= sf->n || max_hops == 0U) {
+        return false;
+    }
+    uint32_t curr = start_key;
+    for (uint32_t hops = 0U; hops <= max_hops; ++hops) {
+        flow_gint_t val = {0, 0};
+        int64_t rem = 0;
+        bool ok = fault_tolerant ? info_sframe_project_nearest(sf, curr, &val, &rem)
+                                 : info_sframe_project(sf, curr, &val);
+        if (!ok || val.re < 0 || (uint64_t)val.re >= (uint64_t)sf->n) {
+            return false;
+        }
+        uint32_t next_k = (uint32_t)val.re;
+        if (next_k == curr) {
+            out->terminal_key = curr;
+            out->payload = val.im;
+            out->hops = hops;
+            out->terminated = true;
+            return true;
+        }
+        if (hops == max_hops) {
+            out->terminal_key = curr;
+            out->payload = val.im;
+            out->hops = hops;
+            out->terminated = false;
+            return true;
+        }
+        curr = next_k;
+    }
+    return false;
+}
+
 /* ============================================================================
  * 2. Dual-Basis Unitary MDL Lossless Codec ("ISP1")
  * ============================================================================ */

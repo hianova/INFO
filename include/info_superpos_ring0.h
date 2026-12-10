@@ -42,6 +42,18 @@ bool info_sframe_erase_slot(info_sframe_t *sf, uint32_t slot_idx);
 bool info_sframe_parseval_verify(const info_sframe_t *sf, uint64_t *out_time_e_lo,
                                  uint64_t *out_freq_e_lo);
 
+/* Routable Superposed Interference Index (pointer next_hop + payload mux in Z[i]) */
+typedef struct {
+    uint32_t terminal_key;
+    int64_t payload;
+    uint32_t hops;
+    bool terminated;
+} info_sroute_res_t;
+
+bool info_sroute_bind(info_sframe_t *sf, uint32_t key, uint32_t next_hop, int64_t payload);
+bool info_sroute_hop(const info_sframe_t *sf, uint32_t start_key, uint32_t max_hops,
+                     bool fault_tolerant, info_sroute_res_t *out);
+
 /* --- 2. Dual-Basis Unitary MDL Lossless Codec ("ISP1") --- */
 
 #define INFO_ISP1_MAGIC        UINT32_C(0x31505349) /* "ISP1" LE */
