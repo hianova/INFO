@@ -64,6 +64,12 @@ bool info_sroute_hop(const info_sframe_t *sf, uint32_t start_key, uint32_t max_h
 #define INFO_BASIS_WALSH       1U
 #define INFO_BASIS_GINT_V      2U
 #define INFO_BASIS_RAW         3U
+#define INFO_BASIS_COMB_FLAG   UINT8_C(0x04)
+
+/* Combinatorial rank bijection over N = 64 (zero heap, zero div) */
+uint32_t info_comb64_rank_bytes(uint32_t m);
+bool info_comb64_rank(uint64_t mask, uint32_t *out_m, uint64_t *out_rank, uint32_t *out_rank_bytes);
+bool info_comb64_unrank(uint32_t m, uint64_t rank, uint64_t *out_mask);
 
 typedef struct {
     uint32_t n_blocks;
@@ -76,6 +82,7 @@ typedef struct {
     uint32_t blocks_walsh;
     uint32_t blocks_gint;
     uint32_t blocks_raw;
+    uint32_t blocks_comb;
 } info_dualbasis_stats_t;
 
 size_t info_dualbasis_encode(const int16_t *samples, size_t n_samples, uint8_t *dst, size_t dst_cap,
@@ -102,6 +109,30 @@ bool info_holo_ame46_partial_trace_2of3(const info_holo_ame46_t *store, uint32_t
                                         flow_eint_t out_rho_surv[1296]);
 bool info_holo_ame46_recover_from_rho(const flow_eint_t rho_surv[1296], uint32_t erased_shard,
                                       flow_eint_t out_logical_rho[36]);
+
+/* --- 4. Seeded FWHT-OMP Signed-Superposition Residual Codebook ("ISC1") --- */
+
+#define INFO_ISC1_MAGIC        UINT32_C(0x31435349) /* "ISC1" LE */
+#define INFO_ISC1_HEADER_BYTES 20U
+#define INFO_ISC1_BLOCK_N      64U
+#define INFO_ISC1_MAX_STAGES   8U
+#define INFO_ISC1_MAX_LOG2_M   4U
+
+typedef struct {
+    uint32_t n_blocks;
+    uint32_t raw_bytes;
+    uint32_t encoded_bytes;
+    uint32_t active_stages; /* total non-zero-gain (block, stage) updates */
+    uint64_t raw_energy_l2;
+    uint64_t resid_energy_l2;
+    bool energy_monotone_ok;
+} info_codebook_stats_t;
+
+size_t info_codebook_encode(const int16_t *samples, size_t n_samples, uint64_t seed,
+                            uint32_t n_stages, uint32_t log2_m, uint8_t *dst, size_t dst_cap,
+                            info_codebook_stats_t *out_stats);
+size_t info_codebook_decode(const uint8_t *src, size_t src_len, int16_t *dst,
+                            size_t dst_cap_samples);
 
 #ifdef __cplusplus
 }

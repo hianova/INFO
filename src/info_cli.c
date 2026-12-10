@@ -812,6 +812,15 @@ typedef struct {
     bool sroute_exact_ok;
     bool sroute_erasure_ok;
     uint32_t sroute_hops;
+    bool comb_rank_ok;
+    uint32_t comb_walsh_raw_bytes;
+    uint32_t comb_walsh_encoded_bytes;
+    uint32_t comb_blocks_comb;
+    bool codebook_ok;
+    uint32_t codebook_raw_bytes;
+    uint32_t codebook_encoded_bytes;
+    uint64_t codebook_raw_l2;
+    uint64_t codebook_resid_l2;
     bool ok;
 } info_superpos_audit_t;
 
@@ -1028,10 +1037,80 @@ static bool run_superposition_audit(info_superpos_audit_t *out) {
     out->sroute_erasure_ok = sr_erase_ok;
     out->sroute_hops = r_a.hops;
 
+    /* 5. Combinatorial Rank Bijection & "ISP1" M=8 sparse savings */
+    static const uint64_t comb_masks[7] = {
+        UINT64_C(0),
+        UINT64_C(1),
+        (UINT64_C(1) << 63U),
+        (UINT64_C(1) << 63U) | UINT64_C(1),
+        UINT64_C(0x0102040810204080),
+        UINT64_C(0x0000FFFF0000FFFF),
+        UINT64_C(0xFFFFFFFFFFFFFFFF),
+    };
+    bool comb_ok = true;
+    for (size_t i = 0U; i < 7U; i++) {
+        uint32_t m_got = 0U;
+        uint64_t rk = UINT64_C(0);
+        uint32_t rb = 0U;
+        uint64_t um = UINT64_C(0);
+        if (!info_comb64_rank(comb_masks[i], &m_got, &rk, &rb) ||
+            !info_comb64_unrank(m_got, rk, &um) || um != comb_masks[i]) {
+            comb_ok = false;
+            break;
+        }
+    }
+    uint64_t bad_mask = UINT64_C(0);
+    if (info_comb64_unrank(1U, UINT64_C(64), &bad_mask) ||
+        info_comb64_unrank(2U, UINT64_C(2016), &bad_mask)) {
+        comb_ok = false;
+    }
+
+    for (uint32_t b = 0U; b < 32U; b++) {
+        size_t base = (size_t)b * 64U;
+        for (uint32_t j = 0U; j < 64U; j++) {
+            int32_t acc = 0;
+            for (uint32_t p = 0U; p < 8U; p++) {
+                uint32_t k = ((p * 7U) + (b * 3U) + 1U) & UINT32_C(63);
+                int32_t amp = (int32_t)(p + 1U) * 5;
+                acc += (audit_walsh_parity6(k & j) != 0U) ? -amp : amp;
+            }
+            g_i16_buf[base + j] = (int16_t)acc;
+        }
+    }
+    info_dualbasis_stats_t st_c;
+    size_t enc_c = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st_c);
+    size_t dec_c = info_dualbasis_decode(g_buf_b, enc_c, dec_buf, n_samps);
+    if (enc_c == 0U || dec_c != n_samps || memcmp(g_i16_buf, dec_buf, n_samps * 2U) != 0 ||
+        st_c.blocks_comb != 32U || st_c.walsh_bytes >= (12U + (32U * (2U + 8U + 16U)))) {
+        comb_ok = false;
+    }
+    out->comb_rank_ok = comb_ok;
+    out->comb_walsh_raw_bytes = st_c.raw_bytes;
+    out->comb_walsh_encoded_bytes = st_c.encoded_bytes;
+    out->comb_blocks_comb = st_c.blocks_comb;
+
+    /* 6. Seeded FWHT-OMP Signed-Superposition Residual Codebook ("ISC1") */
+    info_codebook_stats_t st_cb;
+    size_t enc_cb = info_codebook_encode(g_i16_buf, n_samps, UINT64_C(0xD00DC0DE), 4U, 3U, g_buf_b,
+                                         sizeof(g_buf_b), &st_cb);
+    size_t dec_cb = info_codebook_decode(g_buf_b, enc_cb, dec_buf, n_samps);
+    int16_t *dec_cb2 = (int16_t *)(void *)g_buf_bg;
+    size_t dec_cb2_n = info_codebook_decode(g_buf_b, enc_cb, dec_cb2, n_samps);
+    bool cb_ok = (enc_cb > 0U) && (dec_cb == n_samps) && (dec_cb2_n == n_samps) &&
+                 (memcmp(dec_buf, dec_cb2, n_samps * 2U) == 0) && st_cb.energy_monotone_ok &&
+                 (st_cb.resid_energy_l2 < st_cb.raw_energy_l2) &&
+                 (st_cb.encoded_bytes < st_cb.raw_bytes);
+    out->codebook_ok = cb_ok;
+    out->codebook_raw_bytes = st_cb.raw_bytes;
+    out->codebook_encoded_bytes = st_cb.encoded_bytes;
+    out->codebook_raw_l2 = st_cb.raw_energy_l2;
+    out->codebook_resid_l2 = st_cb.resid_energy_l2;
+
     out->ok = out->sframe_ok && out->sframe_parseval_ok && out->sframe_erasure_ok &&
               out->dual_roundtrip_ok && (out->holo_zero_leakage_shards == 3U) &&
               (out->holo_recover_2of3_shards == 3U) && (out->holo_recover_rho_shards == 3U) &&
-              out->sroute_exact_ok && out->sroute_erasure_ok;
+              out->sroute_exact_ok && out->sroute_erasure_ok && out->comb_rank_ok &&
+              out->codebook_ok;
     return out->ok;
 }
 
@@ -2061,6 +2140,15 @@ static int info_cmd_superpos_audit(int argc, char **argv) {
                 "  \"sroute_exact_ok\": %s,\n"
                 "  \"sroute_erasure_ok\": %s,\n"
                 "  \"sroute_hops\": %u,\n"
+                "  \"comb_rank_ok\": %s,\n"
+                "  \"comb_walsh_raw_bytes\": %u,\n"
+                "  \"comb_walsh_encoded_bytes\": %u,\n"
+                "  \"comb_blocks_comb\": %u,\n"
+                "  \"codebook_ok\": %s,\n"
+                "  \"codebook_raw_bytes\": %u,\n"
+                "  \"codebook_encoded_bytes\": %u,\n"
+                "  \"codebook_raw_l2\": %llu,\n"
+                "  \"codebook_resid_l2\": %llu,\n"
                 "  \"ok\": %s\n"
                 "}\n",
                 aud.sframe_ok ? "true" : "false", aud.sframe_parseval_ok ? "true" : "false",
@@ -2073,14 +2161,20 @@ static int info_cmd_superpos_audit(int argc, char **argv) {
                 (unsigned long long)aud.holo_diag_norm, (unsigned)aud.holo_zero_leakage_shards,
                 (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
                 aud.sroute_exact_ok ? "true" : "false", aud.sroute_erasure_ok ? "true" : "false",
-                (unsigned)aud.sroute_hops, ok ? "true" : "false");
+                (unsigned)aud.sroute_hops, aud.comb_rank_ok ? "true" : "false",
+                (unsigned)aud.comb_walsh_raw_bytes, (unsigned)aud.comb_walsh_encoded_bytes,
+                (unsigned)aud.comb_blocks_comb, aud.codebook_ok ? "true" : "false",
+                (unsigned)aud.codebook_raw_bytes, (unsigned)aud.codebook_encoded_bytes,
+                (unsigned long long)aud.codebook_raw_l2, (unsigned long long)aud.codebook_resid_l2,
+                ok ? "true" : "false");
         if (fclose(fp) != 0) {
             return 1;
         }
     }
     printf("[superpos-audit] ok=%s sframe=(proj=%s parseval=%s erase=%s) "
            "walsh=%u->%uB gint=%u->%uB prng=%u->%uB holo=(leak0=%u/3 coh=%u/3 rho=%u/3 diag=%llu) "
-           "sroute=(exact=%s erase=%s hops=%u)\n",
+           "sroute=(exact=%s erase=%s hops=%u) comb=(ok=%s m8=%u->%uB blks=%u) "
+           "isc1=(ok=%s %u->%uB l2=%llu->%llu)\n",
            ok ? "true" : "false", aud.sframe_ok ? "1" : "0", aud.sframe_parseval_ok ? "1" : "0",
            aud.sframe_erasure_ok ? "1" : "0", (unsigned)aud.walsh_raw_bytes,
            (unsigned)aud.walsh_encoded_bytes, (unsigned)aud.gint_raw_bytes,
@@ -2088,24 +2182,50 @@ static int info_cmd_superpos_audit(int argc, char **argv) {
            (unsigned)aud.prng_encoded_bytes, (unsigned)aud.holo_zero_leakage_shards,
            (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
            (unsigned long long)aud.holo_diag_norm, aud.sroute_exact_ok ? "1" : "0",
-           aud.sroute_erasure_ok ? "1" : "0", (unsigned)aud.sroute_hops);
+           aud.sroute_erasure_ok ? "1" : "0", (unsigned)aud.sroute_hops,
+           aud.comb_rank_ok ? "1" : "0", (unsigned)aud.comb_walsh_raw_bytes,
+           (unsigned)aud.comb_walsh_encoded_bytes, (unsigned)aud.comb_blocks_comb,
+           aud.codebook_ok ? "1" : "0", (unsigned)aud.codebook_raw_bytes,
+           (unsigned)aud.codebook_encoded_bytes, (unsigned long long)aud.codebook_raw_l2,
+           (unsigned long long)aud.codebook_resid_l2);
     return ok ? 0 : 1;
+}
+
+static bool info_load_i16_blocks(const char *in_p, size_t *out_samps) {
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len) || len == 0U ||
+        (len & UINT32_C(127)) != 0U) {
+        (void)fprintf(stderr, "ERROR: input must be non-empty multiple of 128 bytes (64 int16)\n");
+        return false;
+    }
+    size_t n_samps = len >> 1U;
+    for (size_t i = 0U; i < n_samps; i++) {
+        uint32_t u = (uint32_t)g_buf_a[i * 2U] | ((uint32_t)g_buf_a[(i * 2U) + 1U] << 8U);
+        g_i16_buf[i] = (int16_t)(uint16_t)u;
+    }
+    *out_samps = n_samps;
+    return true;
+}
+
+static bool info_save_i16_samples(const char *out_p, size_t n_samps) {
+    if (n_samps == 0U || (n_samps * 2U) > sizeof(g_buf_b)) {
+        return false;
+    }
+    for (size_t i = 0U; i < n_samps; i++) {
+        uint32_t u = (uint32_t)(uint16_t)g_i16_buf[i];
+        g_buf_b[i * 2U] = (uint8_t)(u & UINT32_C(0xFF));
+        g_buf_b[(i * 2U) + 1U] = (uint8_t)((u >> 8U) & UINT32_C(0xFF));
+    }
+    return info_write_file(out_p, g_buf_b, n_samps * 2U);
 }
 
 static int info_cmd_dualbasis_encode(int argc, char **argv) {
     const char *in_p = argv[2];
     const char *out_p = argv[3];
     const char *out_json = info_parse_opt(argc, argv, 4, "--out-json");
-    size_t len = 0U;
-    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len) || len == 0U ||
-        (len & UINT32_C(127)) != 0U) {
-        (void)fprintf(stderr, "ERROR: input must be non-empty multiple of 128 bytes (64 int16)\n");
+    size_t n_samps = 0U;
+    if (!info_load_i16_blocks(in_p, &n_samps)) {
         return 1;
-    }
-    size_t n_samps = len >> 1U;
-    for (size_t i = 0U; i < n_samps; i++) {
-        uint32_t u = (uint32_t)g_buf_a[i * 2U] | ((uint32_t)g_buf_a[(i * 2U) + 1U] << 8U);
-        g_i16_buf[i] = (int16_t)(uint16_t)u;
     }
     info_dualbasis_stats_t st;
     size_t enc_len = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st);
@@ -2129,20 +2249,22 @@ static int info_cmd_dualbasis_encode(int argc, char **argv) {
                 "  \"blocks_time\": %u,\n"
                 "  \"blocks_walsh\": %u,\n"
                 "  \"blocks_gint\": %u,\n"
-                "  \"blocks_raw\": %u\n"
+                "  \"blocks_raw\": %u,\n"
+                "  \"blocks_comb\": %u\n"
                 "}\n",
                 (unsigned)st.n_blocks, (unsigned)st.raw_bytes, (unsigned)st.time_bytes,
                 (unsigned)st.walsh_bytes, (unsigned)st.gint_bytes, (unsigned)st.encoded_bytes,
                 (unsigned)st.blocks_time, (unsigned)st.blocks_walsh, (unsigned)st.blocks_gint,
-                (unsigned)st.blocks_raw);
+                (unsigned)st.blocks_raw, (unsigned)st.blocks_comb);
         if (fclose(fp) != 0) {
             return 1;
         }
     }
-    printf("[dualbasis-encode] %uB -> %uB (t=%u w=%u g=%u | blks t=%u w=%u g=%u raw=%u)\n",
+    printf("[dualbasis-encode] %uB -> %uB (t=%u w=%u g=%u | blks t=%u w=%u g=%u raw=%u comb=%u)\n",
            (unsigned)st.raw_bytes, (unsigned)st.encoded_bytes, (unsigned)st.time_bytes,
            (unsigned)st.walsh_bytes, (unsigned)st.gint_bytes, (unsigned)st.blocks_time,
-           (unsigned)st.blocks_walsh, (unsigned)st.blocks_gint, (unsigned)st.blocks_raw);
+           (unsigned)st.blocks_walsh, (unsigned)st.blocks_gint, (unsigned)st.blocks_raw,
+           (unsigned)st.blocks_comb);
     return 0;
 }
 
@@ -2153,20 +2275,90 @@ static int info_cmd_dualbasis_decode(const char *in_p, const char *out_p) {
         return 1;
     }
     size_t n_samps = info_dualbasis_decode(g_buf_a, len, g_i16_buf, sizeof(g_i16_buf) >> 1U);
-    if (n_samps == 0U || (n_samps * 2U) > sizeof(g_buf_b)) {
-        (void)fprintf(stderr, "ERROR: invalid ISP1 stream %s\n", in_p);
-        return 1;
-    }
-    for (size_t i = 0U; i < n_samps; i++) {
-        uint32_t u = (uint32_t)(uint16_t)g_i16_buf[i];
-        g_buf_b[i * 2U] = (uint8_t)(u & UINT32_C(0xFF));
-        g_buf_b[(i * 2U) + 1U] = (uint8_t)((u >> 8U) & UINT32_C(0xFF));
-    }
-    if (!info_write_file(out_p, g_buf_b, n_samps * 2U)) {
-        (void)fprintf(stderr, "ERROR: write failed %s\n", out_p);
+    if (n_samps == 0U || !info_save_i16_samples(out_p, n_samps)) {
+        (void)fprintf(stderr, "ERROR: invalid ISP1 stream or write failed %s\n", in_p);
         return 1;
     }
     printf("[dualbasis-decode] %zuB -> %zuB\n", len, n_samps * 2U);
+    return 0;
+}
+
+static int info_cmd_codebook_encode(int argc, char **argv) {
+    const char *in_p = argv[2];
+    const char *out_p = argv[3];
+    const char *seed_s = info_parse_opt(argc, argv, 4, "--seed");
+    const char *stages_s = info_parse_opt(argc, argv, 4, "--stages");
+    const char *log2m_s = info_parse_opt(argc, argv, 4, "--log2-m");
+    const char *out_json = info_parse_opt(argc, argv, 4, "--out-json");
+
+    uint64_t seed = UINT64_C(0x5EED15C1);
+    uint64_t stages = UINT64_C(4);
+    uint64_t log2_m = UINT64_C(3);
+    if (seed_s != NULL && !info_parse_u64(seed_s, &seed)) {
+        (void)fprintf(stderr, "ERROR: invalid --seed %s\n", seed_s);
+        return 1;
+    }
+    if (stages_s != NULL && (!info_parse_u64(stages_s, &stages) || stages == 0U || stages > 8U)) {
+        (void)fprintf(stderr, "ERROR: invalid --stages (1..8)\n");
+        return 1;
+    }
+    if (log2m_s != NULL && (!info_parse_u64(log2m_s, &log2_m) || log2_m > 4U)) {
+        (void)fprintf(stderr, "ERROR: invalid --log2-m (0..4)\n");
+        return 1;
+    }
+
+    size_t n_samps = 0U;
+    if (!info_load_i16_blocks(in_p, &n_samps)) {
+        return 1;
+    }
+    info_codebook_stats_t st;
+    size_t enc_len = info_codebook_encode(g_i16_buf, n_samps, seed, (uint32_t)stages,
+                                          (uint32_t)log2_m, g_buf_b, sizeof(g_buf_b), &st);
+    if (enc_len == 0U || !info_write_file(out_p, g_buf_b, enc_len)) {
+        (void)fprintf(stderr, "ERROR: codebook encode/write failed\n");
+        return 1;
+    }
+    if (out_json != NULL) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        fprintf(fp,
+                "{\n"
+                "  \"n_blocks\": %u,\n"
+                "  \"raw_bytes\": %u,\n"
+                "  \"encoded_bytes\": %u,\n"
+                "  \"active_stages\": %u,\n"
+                "  \"raw_energy_l2\": %llu,\n"
+                "  \"resid_energy_l2\": %llu,\n"
+                "  \"energy_monotone_ok\": %s\n"
+                "}\n",
+                (unsigned)st.n_blocks, (unsigned)st.raw_bytes, (unsigned)st.encoded_bytes,
+                (unsigned)st.active_stages, (unsigned long long)st.raw_energy_l2,
+                (unsigned long long)st.resid_energy_l2, st.energy_monotone_ok ? "true" : "false");
+        if (fclose(fp) != 0) {
+            return 1;
+        }
+    }
+    printf("[codebook-encode] %uB -> %uB (stages=%u active=%u l2=%llu->%llu mono=%s)\n",
+           (unsigned)st.raw_bytes, (unsigned)st.encoded_bytes, (unsigned)stages,
+           (unsigned)st.active_stages, (unsigned long long)st.raw_energy_l2,
+           (unsigned long long)st.resid_energy_l2, st.energy_monotone_ok ? "1" : "0");
+    return 0;
+}
+
+static int info_cmd_codebook_decode(const char *in_p, const char *out_p) {
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len)) {
+        (void)fprintf(stderr, "ERROR: cannot read %s\n", in_p);
+        return 1;
+    }
+    size_t n_samps = info_codebook_decode(g_buf_a, len, g_i16_buf, sizeof(g_i16_buf) >> 1U);
+    if (n_samps == 0U || !info_save_i16_samples(out_p, n_samps)) {
+        (void)fprintf(stderr, "ERROR: invalid ISC1 stream or write failed %s\n", in_p);
+        return 1;
+    }
+    printf("[codebook-decode] %zuB -> %zuB\n", len, n_samps * 2U);
     return 0;
 }
 
@@ -2189,6 +2381,9 @@ int main(int argc, char **argv) {
             "  info superpos-audit [--out-json <p>]\n"
             "  info dualbasis-encode <in_i16_bin> <out.isp1> [--out-json <p>]\n"
             "  info dualbasis-decode <in.isp1> <out_i16_bin>\n"
+            "  info codebook-encode <in_i16_bin> <out.isc1> [--seed <u64>] [--stages <1..8>] "
+            "[--log2-m <0..4>] [--out-json <p>]\n"
+            "  info codebook-decode <in.isc1> <out_i16_bin>\n"
             "  info hunt <alg-blindspot|ctw-switch|delsarte-gap|balke-pearl|causal-mdl> "
             "[--seed <u64>] [--out-lean <p>] [--out-fir <p>] [--out-json <p>]\n");
         return is_help ? 0 : 1;
@@ -2243,6 +2438,12 @@ int main(int argc, char **argv) {
     }
     if (info_cstr_eq(argv[1], "dualbasis-decode") && argc >= 4) {
         return info_cmd_dualbasis_decode(argv[2], argv[3]);
+    }
+    if (info_cstr_eq(argv[1], "codebook-encode") && argc >= 4) {
+        return info_cmd_codebook_encode(argc, argv);
+    }
+    if (info_cstr_eq(argv[1], "codebook-decode") && argc >= 4) {
+        return info_cmd_codebook_decode(argv[2], argv[3]);
     }
     if (info_cstr_eq(argv[1], "hunt") && argc >= 3) {
         return info_cmd_hunt(argc, argv);

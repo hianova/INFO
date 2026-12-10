@@ -65,6 +65,19 @@ def gen_time_sparse_4k() -> bytes:
     return struct.pack(f"<{len(out)}h", *out)
 
 
+def gen_walsh_m8_4k() -> bytes:
+    out: list[int] = []
+    for b in range(32):
+        ks = [((p * 7 + b * 3 + 1) & 63) for p in range(8)]
+        for j in range(64):
+            acc = 0
+            for idx, k in enumerate(ks):
+                amp = (idx + 1) * 5
+                acc += -amp if _parity6(k & j) else amp
+            out.append(acc)
+    return struct.pack(f"<{len(out)}h", *out)
+
+
 def gen_prng_noise_4k() -> bytes:
     out: list[int] = []
     z = 0x9E3779B97F4A7C15
@@ -87,12 +100,13 @@ def main() -> int:
 
     corpora = [
         ("walsh_sparse_4k", gen_walsh_sparse_4k()),
+        ("walsh_m8_4k", gen_walsh_m8_4k()),
         ("gint_v_coherent_4k", gen_gint_v_coherent_4k()),
         ("time_sparse_4k", gen_time_sparse_4k()),
         ("prng_noise_4k", gen_prng_noise_4k()),
     ]
 
-    print("| Corpus | Raw (B) | INF1 (B) | ISP1 Dual-Basis (B) | ISP1+INF1 (B) | Blocks (T/W/G/R) | Roundtrip |")
+    print("| Corpus | Raw (B) | INF1 (B) | ISP1 Dual-Basis (B) | ISP1+INF1 (B) | Blocks (T/W/G/R/Comb) | Roundtrip |")
     print("| --- | ---: | ---: | ---: | ---: | --- | --- |")
 
     with tempfile.TemporaryDirectory(prefix="info_superpos_bench_") as td:
@@ -124,6 +138,9 @@ def main() -> int:
             if name == "walsh_sparse_4k":
                 assert isp_sz < inf_raw_sz and isp_sz < len(raw)
                 assert st["blocks_walsh"] == 32
+            elif name == "walsh_m8_4k":
+                assert isp_sz < len(raw)
+                assert st["blocks_walsh"] == 32 and st["blocks_comb"] == 32
             elif name == "gint_v_coherent_4k":
                 assert isp_sz < len(raw) and st["gint_bytes"] < st["time_bytes"]
             elif name == "time_sparse_4k":
@@ -131,10 +148,42 @@ def main() -> int:
             elif name == "prng_noise_4k":
                 assert isp_sz >= len(raw) and st["blocks_raw"] == 32
 
-            blks = f"{st['blocks_time']}/{st['blocks_walsh']}/{st['blocks_gint']}/{st['blocks_raw']}"
+            blks = (
+                f"{st['blocks_time']}/{st['blocks_walsh']}/{st['blocks_gint']}/"
+                f"{st['blocks_raw']}/{st['blocks_comb']}"
+            )
             print(
                 f"| `{name}` | {len(raw)} | {inf_raw_sz} | {isp_sz} | {isp_inf_sz} | `{blks}` | SHA256-OK |"
             )
+
+        # ISC1 Seeded FWHT-OMP Signed-Superposition Residual Codebook benchmark
+        import math
+        isc_in = tdir / "walsh_m8_4k.bin"
+        isc_out = tdir / "walsh_m8_4k.isc1"
+        isc_dec = tdir / "walsh_m8_4k.isc1.dec"
+        isc_dec2 = tdir / "walsh_m8_4k.isc1.dec2"
+        isc_js = tdir / "walsh_m8_4k.isc1.json"
+        subprocess.run(
+            [
+                str(INFO_BIN), "codebook-encode", str(isc_in), str(isc_out),
+                "--seed", "0x5EED15C1", "--stages", "4", "--log2-m", "3", "--out-json", str(isc_js),
+            ],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.run([str(INFO_BIN), "codebook-decode", str(isc_out), str(isc_dec)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([str(INFO_BIN), "codebook-decode", str(isc_out), str(isc_dec2)], check=True, stdout=subprocess.DEVNULL)
+        assert isc_dec.read_bytes() == isc_dec2.read_bytes()
+        cb_st = json.loads(isc_js.read_text(encoding="utf-8"))
+        assert cb_st["energy_monotone_ok"] is True
+        assert int(cb_st["resid_energy_l2"]) < int(cb_st["raw_energy_l2"])
+        snr_db = 10.0 * math.log10(float(cb_st["raw_energy_l2"]) / max(1.0, float(cb_st["resid_energy_l2"])))
+        red_pct = 100.0 * (1.0 - float(cb_st["resid_energy_l2"]) / float(cb_st["raw_energy_l2"]))
+        print(
+            f"\n[ISC1-BENCH] raw={cb_st['raw_bytes']}B -> isc1={cb_st['encoded_bytes']}B "
+            f"({cb_st['raw_bytes'] / cb_st['encoded_bytes']:.2f}x) | energy_drop={red_pct:.2f}% "
+            f"| SNR={snr_db:.2f} dB | mono={cb_st['energy_monotone_ok']} | det=OK"
+        )
 
         aud_p = tdir / "superpos_audit.json"
         subprocess.run([str(INFO_BIN), "superpos-audit", "--out-json", str(aud_p)], check=True, stdout=subprocess.DEVNULL)

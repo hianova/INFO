@@ -333,38 +333,78 @@ static bool sp_varint_u64_read(const uint8_t *src, size_t src_len, size_t *io_po
 
 static uint32_t sp_sparse_block_bytes(const int64_t vec[INFO_ISP1_BLOCK_N], uint32_t *out_nnz) {
     uint32_t nnz = 0U;
-    uint32_t bytes = 2U; /* 1B mode + 1B nnz */
+    uint32_t val_bytes = 0U;
     for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
         if (vec[k] != 0) {
             ++nnz;
-            bytes += 1U + sp_varint_u64_size(sp_zigzag_encode_i64(vec[k]));
+            val_bytes += sp_varint_u64_size(sp_zigzag_encode_i64(vec[k]));
         }
     }
     if (out_nnz != NULL) {
         *out_nnz = nnz;
     }
-    return bytes;
+    uint32_t comb_overhead = info_comb64_rank_bytes(nnz);
+    uint32_t support_bytes = (comb_overhead < nnz) ? comb_overhead : nnz;
+    return 2U + support_bytes + val_bytes; /* 1B mode + 1B nnz + support + varints */
 }
 
 static bool sp_write_sparse_block(uint8_t *dst, size_t dst_cap, size_t *io_pos, uint8_t mode,
-                                  const int64_t vec[INFO_ISP1_BLOCK_N], uint32_t nnz) {
+                                  const int64_t vec[INFO_ISP1_BLOCK_N], uint32_t nnz,
+                                  bool *out_used_comb) {
     size_t pos = *io_pos;
     if (pos + 2U > dst_cap || nnz > INFO_ISP1_BLOCK_N) {
         return false;
     }
-    dst[pos++] = mode;
+    uint32_t rbytes = info_comb64_rank_bytes(nnz);
+    bool use_comb = (rbytes < nnz);
+    if (out_used_comb != NULL) {
+        *out_used_comb = use_comb;
+    }
+    dst[pos++] = use_comb ? (uint8_t)(mode | INFO_BASIS_COMB_FLAG) : mode;
     dst[pos++] = (uint8_t)nnz;
-    for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
-        if (vec[k] != 0) {
-            if (pos >= dst_cap) {
-                return false;
+    if (use_comb) {
+        uint64_t mask = UINT64_C(0);
+        uint64_t bit = UINT64_C(1);
+        for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
+            if (vec[k] != 0) {
+                mask |= bit;
             }
-            dst[pos++] = (uint8_t)k;
-            uint32_t w = sp_varint_u64_write(dst, dst_cap, pos, sp_zigzag_encode_i64(vec[k]));
-            if (w == 0U) {
-                return false;
+            bit <<= 1U;
+        }
+        uint32_t m_chk = 0U;
+        uint64_t rank = UINT64_C(0);
+        uint32_t rb_chk = 0U;
+        if (!info_comb64_rank(mask, &m_chk, &rank, &rb_chk) || m_chk != nnz || rb_chk != rbytes ||
+            pos + (size_t)rbytes > dst_cap) {
+            return false;
+        }
+        uint64_t tmp = rank;
+        for (uint32_t b = 0U; b < rbytes; ++b) {
+            dst[pos++] = (uint8_t)(tmp & UINT64_C(0xFF));
+            tmp >>= 8U;
+        }
+        for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
+            if (vec[k] != 0) {
+                uint32_t w = sp_varint_u64_write(dst, dst_cap, pos, sp_zigzag_encode_i64(vec[k]));
+                if (w == 0U) {
+                    return false;
+                }
+                pos += (size_t)w;
             }
-            pos += (size_t)w;
+        }
+    } else {
+        for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
+            if (vec[k] != 0) {
+                if (pos >= dst_cap) {
+                    return false;
+                }
+                dst[pos++] = (uint8_t)k;
+                uint32_t w = sp_varint_u64_write(dst, dst_cap, pos, sp_zigzag_encode_i64(vec[k]));
+                if (w == 0U) {
+                    return false;
+                }
+                pos += (size_t)w;
+            }
         }
     }
     *io_pos = pos;
@@ -405,6 +445,7 @@ size_t info_dualbasis_encode(const int16_t *samples, size_t n_samples, uint8_t *
     st.blocks_walsh = 0U;
     st.blocks_gint = 0U;
     st.blocks_raw = 0U;
+    st.blocks_comb = 0U;
 
     sp_put_u32_le(dst, INFO_ISP1_MAGIC);
     sp_put_u32_le(dst + 4U, UINT32_C(0));
@@ -449,24 +490,34 @@ size_t info_dualbasis_encode(const int16_t *samples, size_t n_samples, uint8_t *
             best_mode = INFO_BASIS_RAW;
         }
 
+        bool used_comb = false;
         if (best_mode == INFO_BASIS_TIME) {
-            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_TIME, t_vec,
-                                       nnz_t)) {
+            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_TIME, t_vec, nnz_t,
+                                       &used_comb)) {
                 return 0U;
             }
             st.blocks_time++;
+            if (used_comb) {
+                st.blocks_comb++;
+            }
         } else if (best_mode == INFO_BASIS_WALSH) {
-            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_WALSH, w_vec,
-                                       nnz_w)) {
+            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_WALSH, w_vec, nnz_w,
+                                       &used_comb)) {
                 return 0U;
             }
             st.blocks_walsh++;
+            if (used_comb) {
+                st.blocks_comb++;
+            }
         } else if (best_mode == INFO_BASIS_GINT_V) {
-            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_GINT_V, g_vec,
-                                       nnz_g)) {
+            if (!sp_write_sparse_block(dst, dst_cap, &pos, (uint8_t)INFO_BASIS_GINT_V, g_vec, nnz_g,
+                                       &used_comb)) {
                 return 0U;
             }
             st.blocks_gint++;
+            if (used_comb) {
+                st.blocks_comb++;
+            }
         } else {
             if (pos + 129U > dst_cap) {
                 return 0U;
@@ -506,9 +557,9 @@ size_t info_dualbasis_decode(const uint8_t *src, size_t src_len, int16_t *dst,
         if (pos >= src_len) {
             return 0U;
         }
-        uint8_t mode = src[pos++];
+        uint8_t raw_mode = src[pos++];
         size_t base = (size_t)blk << 6U;
-        if (mode == (uint8_t)INFO_BASIS_RAW) {
+        if (raw_mode == (uint8_t)INFO_BASIS_RAW) {
             if (pos + 128U > src_len) {
                 return 0U;
             }
@@ -518,7 +569,10 @@ size_t info_dualbasis_decode(const uint8_t *src, size_t src_len, int16_t *dst,
             }
             continue;
         }
-        if (mode > (uint8_t)INFO_BASIS_GINT_V || pos >= src_len) {
+        bool is_comb = (raw_mode & INFO_BASIS_COMB_FLAG) != UINT8_C(0);
+        uint8_t mode = (uint8_t)(raw_mode & (uint8_t)~INFO_BASIS_COMB_FLAG);
+        if ((raw_mode & UINT8_C(0xF8)) != UINT8_C(0) || mode > (uint8_t)INFO_BASIS_GINT_V ||
+            pos >= src_len) {
             return 0U;
         }
         uint32_t nnz = (uint32_t)src[pos++];
@@ -529,16 +583,46 @@ size_t info_dualbasis_decode(const uint8_t *src, size_t src_len, int16_t *dst,
         for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
             vec[k] = 0;
         }
-        for (uint32_t t = 0U; t < nnz; ++t) {
-            if (pos >= src_len) {
+        if (is_comb) {
+            uint32_t rbytes = info_comb64_rank_bytes(nnz);
+            if (pos + (size_t)rbytes > src_len) {
                 return 0U;
             }
-            uint32_t idx = (uint32_t)src[pos++];
-            uint64_t zz = UINT64_C(0);
-            if (idx >= INFO_ISP1_BLOCK_N || !sp_varint_u64_read(src, src_len, &pos, &zz)) {
+            uint8_t le[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            for (uint32_t b = 0U; b < rbytes; ++b) {
+                le[b] = src[pos++];
+            }
+            uint64_t rank = (uint64_t)le[0] | ((uint64_t)le[1] << 8U) | ((uint64_t)le[2] << 16U) |
+                            ((uint64_t)le[3] << 24U) | ((uint64_t)le[4] << 32U) |
+                            ((uint64_t)le[5] << 40U) | ((uint64_t)le[6] << 48U) |
+                            ((uint64_t)le[7] << 56U);
+            uint64_t support_mask = UINT64_C(0);
+            if (!info_comb64_unrank(nnz, rank, &support_mask)) {
                 return 0U;
             }
-            vec[idx] = sp_zigzag_decode_i64(zz);
+            uint64_t bit = UINT64_C(1);
+            for (uint32_t k = 0U; k < INFO_ISP1_BLOCK_N; ++k) {
+                if ((support_mask & bit) != UINT64_C(0)) {
+                    uint64_t zz = UINT64_C(0);
+                    if (!sp_varint_u64_read(src, src_len, &pos, &zz)) {
+                        return 0U;
+                    }
+                    vec[k] = sp_zigzag_decode_i64(zz);
+                }
+                bit <<= 1U;
+            }
+        } else {
+            for (uint32_t t = 0U; t < nnz; ++t) {
+                if (pos >= src_len) {
+                    return 0U;
+                }
+                uint32_t idx = (uint32_t)src[pos++];
+                uint64_t zz = UINT64_C(0);
+                if (idx >= INFO_ISP1_BLOCK_N || !sp_varint_u64_read(src, src_len, &pos, &zz)) {
+                    return 0U;
+                }
+                vec[idx] = sp_zigzag_decode_i64(zz);
+            }
         }
         if (mode == (uint8_t)INFO_BASIS_WALSH) {
             if (!flow_fwht_i64(vec, 6U)) {
@@ -899,4 +983,386 @@ bool info_holo_ame46_recover_from_rho(const flow_eint_t rho_surv[1296], uint32_t
         }
     }
     return true;
+}
+
+/* ============================================================================
+ * 4. Combinatorial Rank Bijection & Seeded FWHT-OMP Codebook ("ISC1")
+ * ============================================================================ */
+
+static inline uint64_t sp_get_u64_le(const uint8_t p[8]) {
+    return (uint64_t)p[0] | ((uint64_t)p[1] << 8U) | ((uint64_t)p[2] << 16U) |
+           ((uint64_t)p[3] << 24U) | ((uint64_t)p[4] << 32U) | ((uint64_t)p[5] << 40U) |
+           ((uint64_t)p[6] << 48U) | ((uint64_t)p[7] << 56U);
+}
+
+static inline void sp_put_u64_le(uint8_t p[8], uint64_t v) {
+    p[0] = (uint8_t)(v & UINT64_C(0xFF));
+    p[1] = (uint8_t)((v >> 8U) & UINT64_C(0xFF));
+    p[2] = (uint8_t)((v >> 16U) & UINT64_C(0xFF));
+    p[3] = (uint8_t)((v >> 24U) & UINT64_C(0xFF));
+    p[4] = (uint8_t)((v >> 32U) & UINT64_C(0xFF));
+    p[5] = (uint8_t)((v >> 40U) & UINT64_C(0xFF));
+    p[6] = (uint8_t)((v >> 48U) & UINT64_C(0xFF));
+    p[7] = (uint8_t)((v >> 56U) & UINT64_C(0xFF));
+}
+
+uint32_t info_comb64_rank_bytes(uint32_t m) {
+    static const uint8_t k_comb64_bytes[65] = {
+        0U, 1U, 2U, 2U, 3U, 3U, 4U, 4U, 5U, 5U, 5U, 5U, 6U, 6U, 6U, 6U, 7U, 7U, 7U, 7U, 7U, 7U,
+        8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 8U, 7U,
+        7U, 7U, 7U, 7U, 7U, 6U, 6U, 6U, 6U, 5U, 5U, 5U, 5U, 4U, 4U, 3U, 3U, 2U, 2U, 1U, 0U};
+    return (m <= 64U) ? (uint32_t)k_comb64_bytes[m] : 0U;
+}
+
+bool info_comb64_rank(uint64_t mask, uint32_t *out_m, uint64_t *out_rank,
+                      uint32_t *out_rank_bytes) {
+    if (out_m == NULL || out_rank == NULL || out_rank_bytes == NULL) {
+        return false;
+    }
+    uint64_t c[65];
+    c[0] = UINT64_C(1);
+    for (uint32_t j = 1U; j <= 64U; ++j) {
+        c[j] = UINT64_C(0);
+    }
+    uint32_t seen = 0U;
+    uint64_t rank = UINT64_C(0);
+    uint64_t bit = UINT64_C(1);
+    for (uint32_t pos = 0U; pos < 64U; ++pos) {
+        if ((mask & bit) != UINT64_C(0)) {
+            seen += 1U;
+            rank += c[seen];
+        }
+        for (uint32_t j = 64U; j >= 1U; --j) {
+            c[j] += c[j - 1U];
+        }
+        bit <<= 1U;
+    }
+    *out_m = seen;
+    *out_rank = rank;
+    *out_rank_bytes = info_comb64_rank_bytes(seen);
+    return true;
+}
+
+bool info_comb64_unrank(uint32_t m, uint64_t rank, uint64_t *out_mask) {
+    if (out_mask == NULL || m > 64U) {
+        return false;
+    }
+    uint64_t c[65];
+    c[0] = UINT64_C(1);
+    for (uint32_t j = 1U; j <= 64U; ++j) {
+        c[j] = UINT64_C(0);
+    }
+    for (uint32_t step = 0U; step < 64U; ++step) {
+        for (uint32_t j = m; j >= 1U; --j) {
+            c[j] += c[j - 1U];
+        }
+    }
+    if (rank >= c[m]) {
+        return false;
+    }
+    uint32_t rem = m;
+    uint64_t mask = UINT64_C(0);
+    uint64_t bit = UINT64_C(1) << 63U;
+    for (uint32_t step = 0U; step < 64U; ++step) {
+        for (uint32_t j = 1U; j <= m; ++j) {
+            c[j] -= c[j - 1U];
+        }
+        if (rem > 0U && rank >= c[rem]) {
+            rank -= c[rem];
+            mask |= bit;
+            rem -= 1U;
+        }
+        bit >>= 1U;
+    }
+    if (rem != 0U || rank != UINT64_C(0)) {
+        return false;
+    }
+    *out_mask = mask;
+    return true;
+}
+
+static uint64_t sp_stage_rademacher(uint64_t seed, uint32_t blk, uint32_t stage) {
+    uint64_t z = seed ^ ((uint64_t)blk * UINT64_C(0x9E3779B97F4A7C15)) ^
+                 ((uint64_t)(stage + 1U) * UINT64_C(0xBF58476D1CE4E5B9));
+    z += UINT64_C(0x9E3779B97F4A7C15);
+    z = (z ^ (z >> 30U)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27U)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31U);
+}
+
+static uint64_t sp_gain_from_sum_abs(uint64_t sum_abs, uint32_t log2_m) {
+    uint64_t gain = UINT64_C(0);
+    switch (log2_m) {
+    case 0U:
+        gain = (sum_abs + UINT64_C(32)) >> 6U;
+        break;
+    case 1U:
+        gain = (sum_abs + UINT64_C(64)) >> 7U;
+        break;
+    case 2U:
+        gain = (sum_abs + UINT64_C(128)) >> 8U;
+        break;
+    case 3U:
+        gain = (sum_abs + UINT64_C(256)) >> 9U;
+        break;
+    default:
+        gain = (sum_abs + UINT64_C(512)) >> 10U;
+        break;
+    }
+    if (gain > UINT64_C(65535)) {
+        gain = UINT64_C(65535);
+    }
+    return gain;
+}
+
+static uint64_t sp_abs_i64_to_u64(int64_t v) {
+    return (v < 0) ? (UINT64_C(0) - (uint64_t)v) : (uint64_t)v;
+}
+
+static bool sp_synth_stage_vec(uint64_t rad, uint64_t support_mask, uint16_t sign_bits,
+                               int64_t gain, int64_t out_w[INFO_ISC1_BLOCK_N]) {
+    uint64_t bit = UINT64_C(1);
+    uint16_t sbit = UINT16_C(1);
+    for (uint32_t k = 0U; k < INFO_ISC1_BLOCK_N; ++k) {
+        if ((support_mask & bit) != UINT64_C(0)) {
+            out_w[k] = ((sign_bits & sbit) != UINT16_C(0)) ? flow_u_neg_i64(gain) : gain;
+            sbit <<= 1U;
+        } else {
+            out_w[k] = 0;
+        }
+        bit <<= 1U;
+    }
+    if (!flow_fwht_i64(out_w, 6U)) {
+        return false;
+    }
+    bit = UINT64_C(1);
+    for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+        if ((rad & bit) != UINT64_C(0)) {
+            out_w[j] = flow_u_neg_i64(out_w[j]);
+        }
+        bit <<= 1U;
+    }
+    return true;
+}
+
+size_t info_codebook_encode(const int16_t *samples, size_t n_samples, uint64_t seed,
+                            uint32_t n_stages, uint32_t log2_m, uint8_t *dst, size_t dst_cap,
+                            info_codebook_stats_t *out_stats) {
+    static const uint32_t k_m_tbl[5] = {1U, 2U, 4U, 8U, 16U};
+    if (samples == NULL || dst == NULL || n_samples == 0U || (n_samples & 63U) != 0U ||
+        n_samples > (size_t)UINT32_MAX || n_stages == 0U || n_stages > INFO_ISC1_MAX_STAGES ||
+        log2_m > INFO_ISC1_MAX_LOG2_M || dst_cap < (size_t)INFO_ISC1_HEADER_BYTES) {
+        return 0U;
+    }
+    uint32_t m = k_m_tbl[log2_m];
+    uint32_t rbytes = info_comb64_rank_bytes(m);
+    uint32_t sbytes = (m == 16U) ? 2U : 1U;
+
+    info_codebook_stats_t st;
+    st.n_blocks = (uint32_t)(n_samples >> 6U);
+    st.raw_bytes = (uint32_t)(n_samples << 1U);
+    st.encoded_bytes = 0U;
+    st.active_stages = 0U;
+    st.raw_energy_l2 = UINT64_C(0);
+    st.resid_energy_l2 = UINT64_C(0);
+    st.energy_monotone_ok = true;
+
+    sp_put_u32_le(dst + 0U, INFO_ISC1_MAGIC);
+    sp_put_u32_le(dst + 4U, (uint32_t)n_samples);
+    sp_put_u64_le(dst + 8U, seed);
+    dst[16U] = (uint8_t)n_stages;
+    dst[17U] = (uint8_t)log2_m;
+    dst[18U] = UINT8_C(0);
+    dst[19U] = UINT8_C(0);
+    size_t pos = (size_t)INFO_ISC1_HEADER_BYTES;
+
+    for (uint32_t blk = 0U; blk < st.n_blocks; ++blk) {
+        size_t base = (size_t)blk << 6U;
+        int64_t resid[INFO_ISC1_BLOCK_N];
+        for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+            resid[j] = (int64_t)samples[base + (size_t)j];
+        }
+        flow_u_u128 e_curr = flow_vec_l2_u128(resid, INFO_ISC1_BLOCK_N);
+        st.raw_energy_l2 += (uint64_t)e_curr;
+
+        for (uint32_t stage = 0U; stage < n_stages; ++stage) {
+            uint64_t rad = sp_stage_rademacher(seed, blk, stage);
+            int64_t proj[INFO_ISC1_BLOCK_N];
+            uint64_t bit = UINT64_C(1);
+            for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+                proj[j] = ((rad & bit) != UINT64_C(0)) ? flow_u_neg_i64(resid[j]) : resid[j];
+                bit <<= 1U;
+            }
+            if (!flow_fwht_i64(proj, 6U)) {
+                return 0U;
+            }
+
+            uint8_t picked[INFO_ISC1_BLOCK_N];
+            for (uint32_t k = 0U; k < INFO_ISC1_BLOCK_N; ++k) {
+                picked[k] = UINT8_C(0);
+            }
+            uint64_t sum_abs = UINT64_C(0);
+            for (uint32_t pick = 0U; pick < m; ++pick) {
+                uint32_t best_k = INFO_ISC1_BLOCK_N;
+                uint64_t best_abs = UINT64_C(0);
+                for (uint32_t k = 0U; k < INFO_ISC1_BLOCK_N; ++k) {
+                    if (picked[k] == UINT8_C(0)) {
+                        uint64_t a = sp_abs_i64_to_u64(proj[k]);
+                        if (best_k == INFO_ISC1_BLOCK_N || a > best_abs) {
+                            best_k = k;
+                            best_abs = a;
+                        }
+                    }
+                }
+                if (best_k >= INFO_ISC1_BLOCK_N) {
+                    return 0U;
+                }
+                picked[best_k] = UINT8_C(1);
+                sum_abs += best_abs;
+            }
+
+            uint64_t gain_u64 = sp_gain_from_sum_abs(sum_abs, log2_m);
+            uint32_t gw = sp_varint_u64_write(dst, dst_cap, pos, gain_u64);
+            if (gw == 0U) {
+                return 0U;
+            }
+            pos += (size_t)gw;
+            if (gain_u64 == UINT64_C(0)) {
+                continue;
+            }
+
+            uint64_t support_mask = UINT64_C(0);
+            uint16_t sign_bits = UINT16_C(0);
+            uint16_t sbit = UINT16_C(1);
+            bit = UINT64_C(1);
+            for (uint32_t k = 0U; k < INFO_ISC1_BLOCK_N; ++k) {
+                if (picked[k] != UINT8_C(0)) {
+                    support_mask |= bit;
+                    if (proj[k] < 0) {
+                        sign_bits |= sbit;
+                    }
+                    sbit <<= 1U;
+                }
+                bit <<= 1U;
+            }
+
+            uint32_t m_chk = 0U;
+            uint64_t rank = UINT64_C(0);
+            uint32_t rb_chk = 0U;
+            if (!info_comb64_rank(support_mask, &m_chk, &rank, &rb_chk) || m_chk != m ||
+                rb_chk != rbytes || pos + (size_t)rbytes + (size_t)sbytes > dst_cap) {
+                return 0U;
+            }
+            uint64_t tmp_r = rank;
+            for (uint32_t b = 0U; b < rbytes; ++b) {
+                dst[pos++] = (uint8_t)(tmp_r & UINT64_C(0xFF));
+                tmp_r >>= 8U;
+            }
+            dst[pos++] = (uint8_t)((uint32_t)sign_bits & UINT32_C(0xFF));
+            if (sbytes == 2U) {
+                dst[pos++] = (uint8_t)(((uint32_t)sign_bits >> 8U) & UINT32_C(0xFF));
+            }
+
+            int64_t w[INFO_ISC1_BLOCK_N];
+            if (!sp_synth_stage_vec(rad, support_mask, sign_bits, (int64_t)gain_u64, w)) {
+                return 0U;
+            }
+            for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+                resid[j] = flow_u_sub_i64(resid[j], w[j]);
+            }
+            flow_u_u128 e_next = flow_vec_l2_u128(resid, INFO_ISC1_BLOCK_N);
+            if (e_next > e_curr) {
+                st.energy_monotone_ok = false;
+            }
+            e_curr = e_next;
+            st.active_stages += 1U;
+        }
+        st.resid_energy_l2 += (uint64_t)e_curr;
+    }
+
+    st.encoded_bytes = (uint32_t)pos;
+    if (out_stats != NULL) {
+        *out_stats = st;
+    }
+    return pos;
+}
+
+size_t info_codebook_decode(const uint8_t *src, size_t src_len, int16_t *dst,
+                            size_t dst_cap_samples) {
+    static const uint32_t k_m_tbl[5] = {1U, 2U, 4U, 8U, 16U};
+    if (src == NULL || dst == NULL || src_len < (size_t)INFO_ISC1_HEADER_BYTES) {
+        return 0U;
+    }
+    if (sp_get_u32_le(src + 0U) != INFO_ISC1_MAGIC || src[18U] != UINT8_C(0) ||
+        src[19U] != UINT8_C(0)) {
+        return 0U;
+    }
+    uint32_t n_samples = sp_get_u32_le(src + 4U);
+    uint64_t seed = sp_get_u64_le(src + 8U);
+    uint32_t n_stages = (uint32_t)src[16U];
+    uint32_t log2_m = (uint32_t)src[17U];
+    if (n_samples == 0U || (n_samples & 63U) != 0U || (size_t)n_samples > dst_cap_samples ||
+        n_stages == 0U || n_stages > INFO_ISC1_MAX_STAGES || log2_m > INFO_ISC1_MAX_LOG2_M) {
+        return 0U;
+    }
+
+    uint32_t m = k_m_tbl[log2_m];
+    uint32_t rbytes = info_comb64_rank_bytes(m);
+    uint32_t sbytes = (m == 16U) ? 2U : 1U;
+    uint32_t n_blocks = n_samples >> 6U;
+    size_t pos = (size_t)INFO_ISC1_HEADER_BYTES;
+
+    for (uint32_t blk = 0U; blk < n_blocks; ++blk) {
+        int64_t recon[INFO_ISC1_BLOCK_N];
+        for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+            recon[j] = 0;
+        }
+        for (uint32_t stage = 0U; stage < n_stages; ++stage) {
+            uint64_t gain_u64 = UINT64_C(0);
+            if (!sp_varint_u64_read(src, src_len, &pos, &gain_u64) || gain_u64 > UINT64_C(65535)) {
+                return 0U;
+            }
+            if (gain_u64 == UINT64_C(0)) {
+                continue;
+            }
+            if (pos + (size_t)rbytes + (size_t)sbytes > src_len) {
+                return 0U;
+            }
+            uint8_t le[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            for (uint32_t b = 0U; b < rbytes; ++b) {
+                le[b] = src[pos++];
+            }
+            uint64_t rank = sp_get_u64_le(le);
+            uint16_t sign_bits = (uint16_t)src[pos++];
+            if (sbytes == 2U) {
+                sign_bits = (uint16_t)((uint32_t)sign_bits | ((uint32_t)src[pos++] << 8U));
+            }
+            uint64_t support_mask = UINT64_C(0);
+            if (!info_comb64_unrank(m, rank, &support_mask)) {
+                return 0U;
+            }
+            uint64_t rad = sp_stage_rademacher(seed, blk, stage);
+            int64_t w[INFO_ISC1_BLOCK_N];
+            if (!sp_synth_stage_vec(rad, support_mask, sign_bits, (int64_t)gain_u64, w)) {
+                return 0U;
+            }
+            for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+                recon[j] = flow_u_add_i64(recon[j], w[j]);
+            }
+        }
+        size_t base = (size_t)blk << 6U;
+        for (uint32_t j = 0U; j < INFO_ISC1_BLOCK_N; ++j) {
+            int64_t v = recon[j];
+            if (v < (int64_t)INT16_MIN) {
+                v = (int64_t)INT16_MIN;
+            } else if (v > (int64_t)INT16_MAX) {
+                v = (int64_t)INT16_MAX;
+            }
+            dst[base + (size_t)j] = (int16_t)v;
+        }
+    }
+    if (pos != src_len) {
+        return 0U;
+    }
+    return (size_t)n_samples;
 }
