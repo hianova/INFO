@@ -226,6 +226,30 @@ def run_selftest() -> dict[str, Any]:
     assert law_pass["verdict"] == "VERIFIED_LAW" and law_pass["net_gain_bytes"] > 0
     assert law_fail["verdict"] == "GERRYMANDERED_OVERFIT" and law_fail["net_gain_bytes"] < 0
 
+    # Generative prior amortization: Turbo-DDCM (~8 GB weights, 5.1 KB stream, ~320 s decode)
+    # vs conventional codec (2.9 MB stream, ~100 ms decode) & compact INFO decomp (51 KB, ms decode)
+    ddcm_vs_h264 = eval_prior_amortize(
+        model_bytes=8_000_000_000,
+        payload_bytes=5_116,
+        decode_ns=320_000_000_000,
+        baseline_model_bytes=10_000_000,
+        baseline_payload_bytes=2_900_000,
+        baseline_decode_ns=100_000_000,
+        side_info_bytes=256,
+    )
+    assert ddcm_vs_h264["single_clip_beats_hutter"] is False
+    assert ddcm_vs_h264["n_clips_hutter"] is not None and ddcm_vs_h264["n_clips_hutter"] > 2500
+
+    compact_vs_raw = eval_prior_amortize(
+        model_bytes=int(kt_alg["decomp_bytes"]),
+        payload_bytes=161,
+        decode_ns=1_000_000,
+        baseline_model_bytes=1_024,
+        baseline_payload_bytes=4_096,
+        baseline_decode_ns=100_000,
+    )
+    assert compact_vs_raw["n_clips_hutter"] is not None and compact_vs_raw["n_clips_hutter"] <= 20
+
     return {
         "schema": "info.physical_kt.selftest.v1",
         "all_ok": True,
@@ -237,6 +261,61 @@ def run_selftest() -> dict[str, Any]:
         },
         "law_verified": law_pass,
         "law_overfit": law_fail,
+        "prior_amortize_ddcm": ddcm_vs_h264,
+        "prior_amortize_compact": compact_vs_raw,
+    }
+
+
+def eval_prior_amortize(
+    model_bytes: int,
+    payload_bytes: int,
+    decode_ns: int,
+    baseline_model_bytes: int,
+    baseline_payload_bytes: int,
+    baseline_decode_ns: int,
+    side_info_bytes: int = 0,
+) -> dict[str, Any]:
+    """Compute Hutter Total & Levin Kt breakeven clip counts for shared generative priors."""
+    per_clip_save_bytes = baseline_payload_bytes - (payload_bytes + side_info_bytes)
+    model_delta_bytes = model_bytes - baseline_model_bytes
+
+    if model_delta_bytes <= 0:
+        n_clips_hutter: int | None = 1
+    elif per_clip_save_bytes > 0:
+        n_clips_hutter = 1 + (model_delta_bytes // per_clip_save_bytes)
+    else:
+        n_clips_hutter = None
+
+    time_penalty_delta_bits = ceil_log2(max(1, decode_ns)) - ceil_log2(max(1, baseline_decode_ns))
+    net_per_clip_kt_bits = 8 * per_clip_save_bytes - time_penalty_delta_bits
+    if model_delta_bytes <= 0 and net_per_clip_kt_bits > 0:
+        n_clips_levin_kt: int | None = 1
+    elif net_per_clip_kt_bits > 0 and model_delta_bytes > 0:
+        n_clips_levin_kt = 1 + ((8 * model_delta_bytes) // net_per_clip_kt_bits)
+    else:
+        n_clips_levin_kt = None
+
+    single_hutter = (model_bytes + payload_bytes + side_info_bytes) < (
+        baseline_model_bytes + baseline_payload_bytes
+    )
+    single_kt = (
+        8 * (model_bytes + payload_bytes + side_info_bytes) + ceil_log2(max(1, decode_ns))
+    ) < (8 * (baseline_model_bytes + baseline_payload_bytes) + ceil_log2(max(1, baseline_decode_ns)))
+
+    return {
+        "schema": "info.prior_amortize.v1",
+        "model_bytes": model_bytes,
+        "payload_bytes": payload_bytes,
+        "side_info_bytes": side_info_bytes,
+        "baseline_model_bytes": baseline_model_bytes,
+        "baseline_payload_bytes": baseline_payload_bytes,
+        "per_clip_save_bytes": per_clip_save_bytes,
+        "model_delta_bytes": model_delta_bytes,
+        "time_penalty_delta_bits": time_penalty_delta_bits,
+        "n_clips_hutter": n_clips_hutter,
+        "n_clips_levin_kt": n_clips_levin_kt,
+        "single_clip_beats_hutter": single_hutter,
+        "single_clip_beats_levin_kt": single_kt,
     }
 
 
@@ -255,6 +334,18 @@ def main(argv: list[str] | None = None) -> int:
     p_law.add_argument("law", type=Path)
     p_law.add_argument("residual", type=Path)
 
+    p_am = sub.add_parser(
+        "prior-amortize",
+        help="Compute generative-prior Hutter Total & Levin Kt breakeven clip counts",
+    )
+    p_am.add_argument("--model-bytes", type=int, required=True)
+    p_am.add_argument("--payload-bytes", type=int, required=True)
+    p_am.add_argument("--decode-ns", type=int, required=True)
+    p_am.add_argument("--base-model-bytes", type=int, required=True)
+    p_am.add_argument("--base-payload-bytes", type=int, required=True)
+    p_am.add_argument("--base-decode-ns", type=int, required=True)
+    p_am.add_argument("--side-info-bytes", type=int, default=0)
+
     parser.add_argument("--selftest", action="store_true", help="Run built-in physical Kt selftest")
 
     args = parser.parse_args(argv)
@@ -271,6 +362,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "law-mdl":
         with args.raw.open("rb") as fh_r, args.law.open("rb") as fh_l, args.residual.open("rb") as fh_e:
             res = eval_law_mdl(fh_r.read(), fh_l.read(), fh_e.read())
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.cmd == "prior-amortize":
+        res = eval_prior_amortize(
+            model_bytes=args.model_bytes,
+            payload_bytes=args.payload_bytes,
+            decode_ns=args.decode_ns,
+            baseline_model_bytes=args.base_model_bytes,
+            baseline_payload_bytes=args.base_payload_bytes,
+            baseline_decode_ns=args.base_decode_ns,
+            side_info_bytes=args.side_info_bytes,
+        )
         print(json.dumps(res, indent=2))
         return 0
 

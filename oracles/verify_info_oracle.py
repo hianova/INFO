@@ -606,10 +606,43 @@ def verify_superposition_storage() -> None:
         assert data["sroute_exact_ok"] is True
         assert data["sroute_erasure_ok"] is True
         assert int(data["sroute_hops"]) == 2
+        assert data["comb_rank_ok"] is True
+        assert int(data["comb_blocks_comb"]) == 32
+        assert int(data["comb_walsh_encoded_bytes"]) < int(data["comb_walsh_raw_bytes"])
+        assert data["codebook_ok"] is True
+        assert int(data["codebook_encoded_bytes"]) < int(data["codebook_raw_bytes"])
+        assert int(data["codebook_resid_l2"]) < int(data["codebook_raw_l2"])
+
+        # Independent ISC1 Seeded FWHT-OMP decode parity + energy check
+        import struct
+        raw_samps = []
+        for b in range(32):
+            for j in range(64):
+                raw_samps.append(int(200 * ((j & 7) - 3) + (b * 5 - 80)))
+        in_bin = Path(td) / "cb_in.bin"
+        out_isc1 = Path(td) / "cb_out.isc1"
+        out_json = Path(td) / "cb_stats.json"
+        dec_bin = Path(td) / "cb_dec.bin"
+        in_bin.write_bytes(struct.pack(f"<{len(raw_samps)}h", *raw_samps))
+        r_enc = run_cmd([
+            str(INFO_BIN), "codebook-encode", str(in_bin), str(out_isc1),
+            "--seed", "0x5EED15C1", "--stages", "4", "--log2-m", "3", "--out-json", str(out_json),
+        ])
+        assert r_enc.returncode == 0, f"codebook-encode failed: {r_enc.stderr}"
+        r_dec = run_cmd([str(INFO_BIN), "codebook-decode", str(out_isc1), str(dec_bin)])
+        assert r_dec.returncode == 0, f"codebook-decode failed: {r_dec.stderr}"
+        cb_st = json.loads(out_json.read_text(encoding="utf-8"))
+        dec_samps = struct.unpack(f"<{len(raw_samps)}h", dec_bin.read_bytes())
+        py_raw_l2 = sum(v * v for v in raw_samps)
+        py_resid_l2 = sum((a - b) * (a - b) for a, b in zip(raw_samps, dec_samps))
+        assert cb_st["energy_monotone_ok"] is True
+        assert int(cb_st["raw_energy_l2"]) == py_raw_l2
+        assert py_resid_l2 < py_raw_l2
+        assert out_isc1.stat().st_size < in_bin.stat().st_size
     print(
-        f"  [Oracle-Superpos] sframe + sroute (2-hop & erasure) + ISP1 dual-basis ("
-        f"{data['walsh_raw_bytes']}->{data['walsh_encoded_bytes']}B walsh, prng={data['prng_encoded_bytes']}B>=raw) + "
-        f"AME(4,6) (diag={expected_diag}, 3/3 leak0, 3/3 coh/rho rec) PASS"
+        f"  [Oracle-Superpos] sframe + sroute + ISP1 (comb={data['comb_blocks_comb']}/32, "
+        f"{data['walsh_raw_bytes']}->{data['walsh_encoded_bytes']}B) + ISC1 ({data['codebook_raw_bytes']}->"
+        f"{data['codebook_encoded_bytes']}B) + AME(4,6) PASS"
     )
 
 

@@ -1129,4 +1129,91 @@ theorem sroute8_additive_route_update (f1 f2 : Fin 8 → GaussInt) (key : Fin 8)
   rw [hRe, hIm, sframe8_linear_superposition, sframe8_linear_superposition, gAdd_def]
   rfl
 
+/-! ## 6. Combinatorial Rank, Integer Orthogonal Pursuit & Amortized Generative Priors -/
+
+def binom : Nat → Nat → Nat
+  | _, 0         => 1
+  | 0, _ + 1     => 0
+  | n + 1, k + 1 => binom n k + binom n (k + 1)
+
+theorem binom_pascal_downward (n k : Nat) :
+    binom n (k + 1) = binom (n + 1) (k + 1) - binom n k := by
+  simp [binom]
+
+theorem binom_le_pow2 (n k : Nat) : binom n k ≤ 2 ^ n := by
+  induction n generalizing k with
+  | zero =>
+    cases k <;> simp [binom]
+  | succ n ih =>
+    cases k with
+    | zero =>
+      simp only [binom]
+      exact Nat.one_le_pow _ _ (by decide)
+    | succ k =>
+      simp only [binom, Nat.pow_succ]
+      have h1 := ih k
+      have h2 := ih (k + 1)
+      omega
+
+theorem turbo_ddcm_signed_subset_bound (n m bits : Nat) (h : binom n m ≤ 2 ^ bits) :
+    binom n m * 2 ^ m ≤ 2 ^ (bits + m) := by
+  calc
+    binom n m * 2 ^ m ≤ 2 ^ bits * 2 ^ m := Nat.mul_le_mul_right (2 ^ m) h
+    _ = 2 ^ (bits + m) := (Nat.pow_add 2 bits m).symm
+
+theorem omp_signed_step_energy_monotone (normSqR innerRU normSqU g : Int)
+    (hOpt : 0 ≤ g ∧ normSqU * g ≤ 2 * innerRU) :
+    normSqR - 2 * g * innerRU + g * g * normSqU ≤ normSqR := by
+  have hScaled : g * (normSqU * g) ≤ g * (2 * innerRU) :=
+    Int.mul_le_mul_of_nonneg_left hOpt.2 hOpt.1
+  have hL : g * g * normSqU = g * (normSqU * g) := by
+    rw [Int.mul_assoc, Int.mul_comm g normSqU]
+  have hR : 2 * g * innerRU = g * (2 * innerRU) := by
+    rw [Int.mul_comm 2 g, Int.mul_assoc]
+  omega
+
+theorem omp_signed_step_strict_decrease (normSqR innerRU normSqU g : Int)
+    (hG : 1 ≤ g) (hStrict : normSqU * g < 2 * innerRU) :
+    normSqR - 2 * g * innerRU + g * g * normSqU < normSqR := by
+  have hPos : (0 : Int) < g := by omega
+  have hScaled : g * (normSqU * g) < g * (2 * innerRU) :=
+    Int.mul_lt_mul_of_pos_left hStrict hPos
+  have hL : g * g * normSqU = g * (normSqU * g) := by
+    rw [Int.mul_assoc, Int.mul_comm g normSqU]
+  have hR : 2 * g * innerRU = g * (2 * innerRU) := by
+    rw [Int.mul_comm 2 g, Int.mul_assoc]
+  omega
+
+theorem generative_prior_amortized_breakeven (mGen mBase bGen bBase nClips : Nat)
+    (hSave : bGen < bBase) (_hModel : mBase ≤ mGen) :
+    (mGen + nClips * bGen < mBase + nClips * bBase) ↔
+      (mGen - mBase < nClips * (bBase - bGen)) := by
+  have hSplit : nClips * bBase = nClips * bGen + nClips * (bBase - bGen) := by
+    calc
+      nClips * bBase = nClips * (bGen + (bBase - bGen)) := by congr 1; omega
+      _ = nClips * bGen + nClips * (bBase - bGen) := Nat.mul_add _ _ _
+  omega
+
+theorem generative_prior_levin_kt_amortized_bound (mGen mBase bGen bBase tGen tBase nClips : Nat)
+    (hSave : bGen < bBase) (hModel : mBase ≤ mGen) (hTime : tBase ≤ tGen)
+    (hWin : mGen + nClips * (bGen + tGen) < mBase + nClips * (bBase + tBase)) :
+    tGen - tBase < bBase - bGen ∧ mGen - mBase < nClips * ((bBase - bGen) - (tGen - tBase)) := by
+  have hTimeLt : tGen - tBase < bBase - bGen := by
+    by_cases hCmp : tGen - tBase < bBase - bGen
+    · exact hCmp
+    · exfalso
+      have hGe : bBase + tBase ≤ bGen + tGen := by omega
+      have hMul : nClips * (bBase + tBase) ≤ nClips * (bGen + tGen) :=
+        Nat.mul_le_mul_left nClips hGe
+      omega
+  have hSplit : nClips * (bBase + tBase) =
+      nClips * (bGen + tGen) + nClips * ((bBase - bGen) - (tGen - tBase)) := by
+    calc
+      nClips * (bBase + tBase)
+          = nClips * ((bGen + tGen) + ((bBase - bGen) - (tGen - tBase))) := by
+              congr 1; omega
+      _ = nClips * (bGen + tGen) + nClips * ((bBase - bGen) - (tGen - tBase)) :=
+            Nat.mul_add _ _ _
+  exact ⟨hTimeLt, by omega⟩
+
 end Info.SuperpositionStorage
