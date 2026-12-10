@@ -809,6 +809,9 @@ typedef struct {
     uint32_t holo_zero_leakage_shards;
     uint32_t holo_recover_2of3_shards;
     uint32_t holo_recover_rho_shards;
+    bool sroute_exact_ok;
+    bool sroute_erasure_ok;
+    uint32_t sroute_hops;
     bool ok;
 } info_superpos_audit_t;
 
@@ -995,9 +998,40 @@ static bool run_superposition_audit(info_superpos_audit_t *out) {
         }
     }
 
+    /* 4. Routable Superposed Interference Index (multi-hop link chains + slot erasure) */
+    info_sframe_t rt;
+    bool sr_ok = info_sframe_init(&rt, 6U) && info_sroute_bind(&rt, 5U, 23U, 100) &&
+                 info_sroute_bind(&rt, 23U, 41U, 200) && info_sroute_bind(&rt, 41U, 41U, 777) &&
+                 info_sroute_bind(&rt, 12U, 58U, 300) && info_sroute_bind(&rt, 58U, 58U, -333);
+    info_sroute_res_t r_a = {0U, 0, 0U, false};
+    info_sroute_res_t r_b = {0U, 0, 0U, false};
+    if (sr_ok) {
+        sr_ok = info_sroute_hop(&rt, 5U, 8U, false, &r_a) && r_a.terminated &&
+                r_a.terminal_key == 41U && r_a.payload == 777 && r_a.hops == 2U &&
+                info_sroute_hop(&rt, 12U, 8U, false, &r_b) && r_b.terminated &&
+                r_b.terminal_key == 58U && r_b.payload == -333 && r_b.hops == 1U;
+    }
+    bool sr_erase_ok = false;
+    info_sframe_t rt_e;
+    if (sr_ok && info_sframe_init(&rt_e, 6U) && info_sroute_bind(&rt_e, 1U, 3U, 4) &&
+        info_sroute_bind(&rt_e, 3U, 5U, 7) && info_sroute_bind(&rt_e, 5U, 5U, 9) &&
+        info_sroute_bind(&rt_e, 2U, 6U, -3) && info_sroute_bind(&rt_e, 6U, 6U, -5) &&
+        info_sframe_erase_slot(&rt_e, 31U)) {
+        info_sroute_res_t r_ae = {0U, 0, 0U, false};
+        info_sroute_res_t r_be = {0U, 0, 0U, false};
+        sr_erase_ok = info_sroute_hop(&rt_e, 1U, 8U, true, &r_ae) && r_ae.terminated &&
+                      r_ae.terminal_key == 5U && r_ae.payload == 9 && r_ae.hops == 2U &&
+                      info_sroute_hop(&rt_e, 2U, 8U, true, &r_be) && r_be.terminated &&
+                      r_be.terminal_key == 6U && r_be.payload == -5 && r_be.hops == 1U;
+    }
+    out->sroute_exact_ok = sr_ok;
+    out->sroute_erasure_ok = sr_erase_ok;
+    out->sroute_hops = r_a.hops;
+
     out->ok = out->sframe_ok && out->sframe_parseval_ok && out->sframe_erasure_ok &&
               out->dual_roundtrip_ok && (out->holo_zero_leakage_shards == 3U) &&
-              (out->holo_recover_2of3_shards == 3U) && (out->holo_recover_rho_shards == 3U);
+              (out->holo_recover_2of3_shards == 3U) && (out->holo_recover_rho_shards == 3U) &&
+              out->sroute_exact_ok && out->sroute_erasure_ok;
     return out->ok;
 }
 
@@ -2024,6 +2058,9 @@ static int info_cmd_superpos_audit(int argc, char **argv) {
                 "  \"holo_zero_leakage_shards\": %u,\n"
                 "  \"holo_recover_2of3_shards\": %u,\n"
                 "  \"holo_recover_rho_shards\": %u,\n"
+                "  \"sroute_exact_ok\": %s,\n"
+                "  \"sroute_erasure_ok\": %s,\n"
+                "  \"sroute_hops\": %u,\n"
                 "  \"ok\": %s\n"
                 "}\n",
                 aud.sframe_ok ? "true" : "false", aud.sframe_parseval_ok ? "true" : "false",
@@ -2035,21 +2072,23 @@ static int info_cmd_superpos_audit(int argc, char **argv) {
                 (unsigned)aud.prng_encoded_bytes, aud.dual_roundtrip_ok ? "true" : "false",
                 (unsigned long long)aud.holo_diag_norm, (unsigned)aud.holo_zero_leakage_shards,
                 (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
-                ok ? "true" : "false");
+                aud.sroute_exact_ok ? "true" : "false", aud.sroute_erasure_ok ? "true" : "false",
+                (unsigned)aud.sroute_hops, ok ? "true" : "false");
         if (fclose(fp) != 0) {
             return 1;
         }
     }
-    printf(
-        "[superpos-audit] ok=%s sframe=(proj=%s parseval=%s erase=%s) "
-        "walsh=%u->%uB gint=%u->%uB prng=%u->%uB holo=(leak0=%u/3 coh=%u/3 rho=%u/3 diag=%llu)\n",
-        ok ? "true" : "false", aud.sframe_ok ? "1" : "0", aud.sframe_parseval_ok ? "1" : "0",
-        aud.sframe_erasure_ok ? "1" : "0", (unsigned)aud.walsh_raw_bytes,
-        (unsigned)aud.walsh_encoded_bytes, (unsigned)aud.gint_raw_bytes,
-        (unsigned)aud.gint_encoded_bytes, (unsigned)aud.prng_raw_bytes,
-        (unsigned)aud.prng_encoded_bytes, (unsigned)aud.holo_zero_leakage_shards,
-        (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
-        (unsigned long long)aud.holo_diag_norm);
+    printf("[superpos-audit] ok=%s sframe=(proj=%s parseval=%s erase=%s) "
+           "walsh=%u->%uB gint=%u->%uB prng=%u->%uB holo=(leak0=%u/3 coh=%u/3 rho=%u/3 diag=%llu) "
+           "sroute=(exact=%s erase=%s hops=%u)\n",
+           ok ? "true" : "false", aud.sframe_ok ? "1" : "0", aud.sframe_parseval_ok ? "1" : "0",
+           aud.sframe_erasure_ok ? "1" : "0", (unsigned)aud.walsh_raw_bytes,
+           (unsigned)aud.walsh_encoded_bytes, (unsigned)aud.gint_raw_bytes,
+           (unsigned)aud.gint_encoded_bytes, (unsigned)aud.prng_raw_bytes,
+           (unsigned)aud.prng_encoded_bytes, (unsigned)aud.holo_zero_leakage_shards,
+           (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
+           (unsigned long long)aud.holo_diag_norm, aud.sroute_exact_ok ? "1" : "0",
+           aud.sroute_erasure_ok ? "1" : "0", (unsigned)aud.sroute_hops);
     return ok ? 0 : 1;
 }
 

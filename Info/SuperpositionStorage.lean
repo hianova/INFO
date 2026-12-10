@@ -1091,4 +1091,42 @@ theorem holo_ame46_recover_erase_H (c : Fin 6 → EisenInt) (a h h_env : Fin 6) 
     rw [recKernelH_exact]
     simp [hh, eMul_zeroR]
 
+/-! ## 5. Routable Superposed Interference Index (`cdDB` Pointer-Mux Convergence) -/
+
+def srouteEncode8 (nextHop payload : Fin 8 → Int) (slot : Fin 8) : GaussInt :=
+  ⟨sframeEncode8 nextHop slot, sframeEncode8 payload slot⟩
+
+def srouteProject8 (frame : Fin 8 → GaussInt) (key : Fin 8) : GaussInt :=
+  ⟨sframeProject8 (fun s => (frame s).re) key, sframeProject8 (fun s => (frame s).im) key⟩
+
+theorem sroute8_exact_mux_projection (nextHop payload : Fin 8 → Int) (key : Fin 8) :
+    srouteProject8 (srouteEncode8 nextHop payload) key =
+      ⟨8 * nextHop key, 8 * payload key⟩ := by
+  unfold srouteProject8 srouteEncode8
+  simp only [sframe8_exact_projection]
+
+theorem sroute8_two_hop_link_exact (nextHop : Fin 8 → Fin 8) (payload : Fin 8 → Int)
+    (start : Fin 8) :
+    let frame := srouteEncode8 (fun k => (nextHop k).val) payload
+    (srouteProject8 frame start).re = 8 * (nextHop start).val ∧
+      (srouteProject8 frame (nextHop start)).im = 8 * payload (nextHop start) := by
+  dsimp only
+  rw [sroute8_exact_mux_projection, sroute8_exact_mux_projection]
+  exact ⟨rfl, rfl⟩
+
+theorem sroute8_additive_route_update (f1 f2 : Fin 8 → GaussInt) (key : Fin 8) :
+    srouteProject8 (fun s => f1 s + f2 s) key =
+      srouteProject8 f1 key + srouteProject8 f2 key := by
+  unfold srouteProject8
+  have hRe : (fun s => (f1 s + f2 s).re) = (fun s => (f1 s).re + (f2 s).re) := by
+    funext s
+    rw [gAdd_def]
+    rfl
+  have hIm : (fun s => (f1 s + f2 s).im) = (fun s => (f1 s).im + (f2 s).im) := by
+    funext s
+    rw [gAdd_def]
+    rfl
+  rw [hRe, hIm, sframe8_linear_superposition, sframe8_linear_superposition, gAdd_def]
+  rfl
+
 end Info.SuperpositionStorage

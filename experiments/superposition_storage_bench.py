@@ -139,10 +139,11 @@ def main() -> int:
         aud_p = tdir / "superpos_audit.json"
         subprocess.run([str(INFO_BIN), "superpos-audit", "--out-json", str(aud_p)], check=True, stdout=subprocess.DEVNULL)
         aud = json.loads(aud_p.read_text(encoding="utf-8"))
-        assert aud["ok"] is True
+        assert aud["ok"] is True and aud["sroute_exact_ok"] is True and aud["sroute_erasure_ok"] is True
         print(
             f"\n[SUPERPOS-BENCH] PASS | sframe=(proj={aud['sframe_ok']}, parseval={aud['sframe_parseval_ok']}, "
-            f"1-slot-erase={aud['sframe_erasure_ok']}) | AME(4,6)=(diag={aud['holo_diag_norm']}, "
+            f"1-slot-erase={aud['sframe_erasure_ok']}) | sroute=(exact={aud['sroute_exact_ok']}, "
+            f"erase={aud['sroute_erasure_ok']}, hops={aud['sroute_hops']}) | AME(4,6)=(diag={aud['holo_diag_norm']}, "
             f"leak0={aud['holo_zero_leakage_shards']}/3, coh2of3={aud['holo_recover_2of3_shards']}/3, "
             f"rho2of3={aud['holo_recover_rho_shards']}/3)"
         )
