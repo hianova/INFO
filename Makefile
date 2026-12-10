@@ -122,8 +122,8 @@ $(BUILD)/info_neural_codec_ring0.o: src/info_neural_codec_ring0.c include/info_n
 $(BUILD)/test_info_neural_codec_c17: tests/test_info_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o include/info_neural_codec_ring0.h
 	$(CC) $(C17_HOST_FLAGS) -Iinclude tests/test_info_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o -o $@
 
-$(BUILD)/bench_neural_codec: tools/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o include/info_neural_codec_ring0.h
-	$(CC) $(C17_HOST_FLAGS) -O2 -Iinclude tools/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o -o $@
+$(BUILD)/bench_neural_codec: tools/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o $(BUILD)/libinfo.a include/info_neural_codec_ring0.h include/info_superpos_ring0.h
+	$(CC) $(C17_HOST_FLAGS) -O2 $(INC_HOST) tools/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o $(BUILD)/libinfo.a -lm -o $@
 
 neural-codec-gpr: $(BUILD)/info_neural_codec_ring0.o $(BUILD)/test_info_neural_codec_c17 $(BUILD)/bench_neural_codec
 	@auditor asm $(BUILD)/info_neural_codec_ring0.o --pure-gpr --zero-undef --strict
