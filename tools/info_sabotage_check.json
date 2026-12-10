@@ -2,6 +2,9 @@
   "config": {
     "domain": "info",
     "prefix": "inf_mut_",
+    "extra_cli_flags": [
+      "build/info_superpos_ring0.o"
+    ],
     "expected_total": 45,
     "expected_per_category": 3
   },

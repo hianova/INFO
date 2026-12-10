@@ -42,7 +42,7 @@ C17_HOST_FLAGS := -std=c17 -O2 -ffunction-sections -fdata-sections \
 INC_RING0 := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/sdk
 INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/sdk
 
-C_SOURCES := include/info.h src/info_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
+C_SOURCES := include/info.h include/info_superpos_ring0.h src/info_ring0.c src/info_superpos_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
 
 .PHONY: all clean fmt setup unsetup verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
 	neural-codec-gpr \
@@ -75,13 +75,18 @@ $(BUILD)/lean/Info/QuantumBounds.olean: Info/QuantumBounds.lean $(BUILD)/lean/In
 	@mkdir -p $(dir $@)
 	LEAN_PATH=$(BUILD)/lean $(LEAN) -DwarningAsError=true --root=. -o $@ $<
 
+$(BUILD)/lean/Info/SuperpositionStorage.olean: Info/SuperpositionStorage.lean $(BUILD)/lean/Info/Coding.olean $(BUILD)/lean/Info/QuantumBounds.olean
+	@mkdir -p $(dir $@)
+	LEAN_PATH=$(BUILD)/lean $(LEAN) -DwarningAsError=true --root=. -o $@ $<
+
 $(BUILD)/lean/Info/Theory.olean: Info/Theory.lean \
 		$(BUILD)/lean/Info/Coding.olean \
 		$(BUILD)/lean/Info/Induction.olean \
 		$(BUILD)/lean/Info/Bounds.olean \
 		$(BUILD)/lean/Info/Causal.olean \
 		$(BUILD)/lean/Info/ProofMDL.olean \
-		$(BUILD)/lean/Info/QuantumBounds.olean
+		$(BUILD)/lean/Info/QuantumBounds.olean \
+		$(BUILD)/lean/Info/SuperpositionStorage.olean
 	@mkdir -p $(dir $@)
 	LEAN_PATH=$(BUILD)/lean $(LEAN) -DwarningAsError=true --root=. -o $@ $<
 
@@ -97,14 +102,18 @@ $(BUILD)/info_ring0.o: src/info_ring0.c include/info.h $(BUILD)/info_schema_abi.
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
 
-$(BUILD)/libinfo.a: $(BUILD)/info_ring0.o
-	$(AR) rcs $@ $<
+$(BUILD)/info_superpos_ring0.o: src/info_superpos_ring0.c include/info_superpos_ring0.h $(FLOW_DIR)/sdk/flow_unitary_ring0.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
+
+$(BUILD)/libinfo.a: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o
+	$(AR) rcs $@ $^
 
 $(BUILD)/info_decomp: $(BUILD)/info_ring0.o src/info_decomp_main.c include/info.h $(BUILD)/info_schema_abi.h
 	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $(BUILD)/info_ring0.o src/info_decomp_main.c -o $@
 
-$(BUILD)/info: $(BUILD)/info_ring0.o src/info_cli.c src/info_cert.h include/info.h $(BUILD)/info_schema_abi.h
-	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $(BUILD)/info_ring0.o src/info_cli.c -o $@
+$(BUILD)/info: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o src/info_cli.c src/info_cert.h include/info.h include/info_superpos_ring0.h $(BUILD)/info_schema_abi.h
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o src/info_cli.c -o $@
 
 $(BUILD)/info_neural_codec_ring0.o: src/info_neural_codec_ring0.c include/info_neural_codec_ring0.h
 	@mkdir -p $(BUILD)
@@ -120,36 +129,36 @@ neural-codec-gpr: $(BUILD)/info_neural_codec_ring0.o $(BUILD)/test_info_neural_c
 	@auditor asm $(BUILD)/info_neural_codec_ring0.o --pure-gpr --zero-undef --strict
 	./$(BUILD)/test_info_neural_codec_c17
 
-INFO_THEORY_MODS := Coding Induction Bounds Causal ProofMDL QuantumBounds Theory
+INFO_THEORY_MODS := Coding Induction Bounds Causal ProofMDL QuantumBounds SuperpositionStorage Theory
 INFO_THEORY_CHECKS := $(patsubst %,$(BUILD)/lean/Info/%.checked,$(INFO_THEORY_MODS))
 
 $(BUILD)/lean/Info/%.checked: $(BUILD)/lean/Info/%.olean
 	LEAN_PATH=$(BUILD)/lean $(LEANCHECKER) Info.$* && touch $@
 
 $(BUILD)/info_axioms.checked: $(INFO_THEORY_CHECKS)
-	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/Theory.lean; then \
+	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/SuperpositionStorage.lean Info/Theory.lean; then \
 		echo "ERROR: sorry found in Info theory modules"; exit 1; \
 	fi
-	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==143, f"Expected 143 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==161, f"Expected 161 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
 	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
 	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
 	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/info_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
 	@touch $@
 
 fast-lean: $(BUILD)/info_axioms.checked
-	@echo "[Gate 0 Incremental] PASS (Info.Theory 143 theorems, 0 sorryAx, 0 ofReduceBool)"
+	@echo "[Gate 0 Incremental] PASS (Info.Theory 161 theorems, 0 sorryAx, 0 ofReduceBool)"
 
 gate0-lean-theory: $(BUILD)/lean/Info/Theory.olean
-	@echo "[Gate 0] Checking 6 pure-theory pillars via leanchecker and axiom audit..."
-	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/Theory.lean; then \
+	@echo "[Gate 0] Checking 7 pure-theory pillars via leanchecker and axiom audit..."
+	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/SuperpositionStorage.lean Info/Theory.lean; then \
 		echo "ERROR: sorry found in Info theory modules"; exit 1; \
 	fi
-	@printf '%s\n' Info.Coding Info.Induction Info.Bounds Info.Causal Info.ProofMDL Info.QuantumBounds Info.Theory | xargs -P $(JOBS) -I {} sh -c 'LEAN_PATH="$(BUILD)/lean" "$(LEANCHECKER)" "$$1" || exit 255' _ {}
-	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==143, f"Expected 143 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@printf '%s\n' Info.Coding Info.Induction Info.Bounds Info.Causal Info.ProofMDL Info.QuantumBounds Info.SuperpositionStorage Info.Theory | xargs -P $(JOBS) -I {} sh -c 'LEAN_PATH="$(BUILD)/lean" "$(LEANCHECKER)" "$$1" || exit 255' _ {}
+	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==161, f"Expected 161 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
 	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
 	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
 	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/info_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
-	@echo "[Gate 0] PASS (Info.Theory 143 theorems, 0 sorryAx, 0 ofReduceBool)"
+	@echo "[Gate 0] PASS (Info.Theory 161 theorems, 0 sorryAx, 0 ofReduceBool)"
 
 gate1-lean-schema: $(BUILD)/info_schema_abi.h
 	@echo "[Gate 1] Auditing Info.lean pure schema config and generated ABI header..."
@@ -164,25 +173,33 @@ gate1-lean-schema: $(BUILD)/info_schema_abi.h
 	fi
 	@echo "[Gate 1] PASS (256-slot ABI 0 memcpy, leanchecker Info PASS)"
 
-gate2-ring0-audit: $(BUILD)/info_ring0.o $(BUILD)/libinfo.a
-	@echo "[Gate 2] Auditing Ring-0 freestanding Pure-GPR object..."
+gate2-ring0-audit: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/libinfo.a
+	@echo "[Gate 2] Auditing Ring-0 freestanding Pure-GPR objects..."
 	@test -z "$$(nm -u $(BUILD)/info_ring0.o)"
+	@test -z "$$(nm -u $(BUILD)/info_superpos_ring0.o)"
 ifeq ($(UNAME_S),Darwin)
-	@if otool -tV $(BUILD)/info_ring0.o | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|v[0-9]+\.'; then \
-		echo "ERROR: Forbidden instruction or vector register in info_ring0.o"; exit 1; \
-	fi
+	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o; do \
+		if otool -tV $$obj | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|v[0-9]+\.'; then \
+			echo "ERROR: Forbidden instruction or vector register in $$obj"; exit 1; \
+		fi; \
+	done
 else
-	@if objdump -d $(BUILD)/info_ring0.o | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|%?[xyz]mm[0-9]+|\bv[0-9]+\.'; then \
-		echo "ERROR: Forbidden instruction or vector register in info_ring0.o"; exit 1; \
-	fi
+	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o; do \
+		if objdump -d $$obj | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|%?[xyz]mm[0-9]+|\bv[0-9]+\.'; then \
+			echo "ERROR: Forbidden instruction or vector register in $$obj"; exit 1; \
+		fi; \
+	done
 endif
 	@echo '#include "info.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
+	@echo '#include "info_superpos_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	$(CLANG_TIDY) --header-filter='info\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
 		--warnings-as-errors='*' src/info_ring0.c -- -std=c17 $(INC_RING0)
+	$(CLANG_TIDY) --header-filter='info_superpos_ring0\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
+		--warnings-as-errors='*' src/info_superpos_ring0.c -- -std=c17 $(INC_RING0)
 	@echo "[Gate 2] PASS (0 undef symbols, Pure-GPR clean, C++20 clean, clang-tidy 0 warnings)"
 
 gate3-selftest: $(BUILD)/info
-	@echo "[Gate 3] Running built-in 19-suite Ring-0 + cert selftest..."
+	@echo "[Gate 3] Running built-in 22-suite Ring-0 + cert selftest..."
 	./$(BUILD)/info selftest
 	@echo "[Gate 3] PASS"
 
@@ -205,7 +222,7 @@ gate5-oracle: gate0-lean-theory gate1-lean-schema gate4-cli-audit
 	python3 oracles/verify_info_oracle.py
 	@echo "[Gate 5] PASS"
 
-gate6-sabotage: gate1-lean-schema
+gate6-sabotage: gate1-lean-schema $(BUILD)/info_superpos_ring0.o
 	@echo "[Gate 6] Running 45-mutant single-fault sabotage gate..."
 	python3 tools/info_sabotage_check.py
 	@echo "[Gate 6] PASS"

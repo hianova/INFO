@@ -1,4 +1,5 @@
 #include "info_cert.h"
+#include "info_superpos_ring0.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,8 @@ static uint8_t g_buf_bg[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_bg_canon[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_prefix[INFO_CLI_MAX_BYTES + 1024U];
 static int64_t g_i64_buf[INFO_CLI_MAX_BYTES >> 3U];
+static int16_t g_i16_buf[INFO_CLI_MAX_BYTES >> 1U];
+static flow_eint_t g_holo_rho_surv[1296];
 
 static bool info_cstr_eq(const char *a, const char *b) {
     if (a == NULL || b == NULL) {
@@ -787,17 +790,234 @@ static uint32_t test_t21_fast_mdl(void) {
     return fails;
 }
 
+typedef struct {
+    bool sframe_ok;
+    bool sframe_parseval_ok;
+    bool sframe_erasure_ok;
+    uint32_t walsh_raw_bytes;
+    uint32_t walsh_time_bytes;
+    uint32_t walsh_basis_bytes;
+    uint32_t walsh_encoded_bytes;
+    uint32_t gint_raw_bytes;
+    uint32_t gint_time_bytes;
+    uint32_t gint_basis_bytes;
+    uint32_t gint_encoded_bytes;
+    uint32_t prng_raw_bytes;
+    uint32_t prng_encoded_bytes;
+    bool dual_roundtrip_ok;
+    uint64_t holo_diag_norm;
+    uint32_t holo_zero_leakage_shards;
+    uint32_t holo_recover_2of3_shards;
+    uint32_t holo_recover_rho_shards;
+    bool ok;
+} info_superpos_audit_t;
+
+static uint32_t audit_walsh_parity6(uint32_t v) {
+    uint32_t x = v & UINT32_C(0x3F);
+    x ^= (x >> 4U);
+    x ^= (x >> 2U);
+    x ^= (x >> 1U);
+    return x & UINT32_C(1);
+}
+
+static bool run_superposition_audit(info_superpos_audit_t *out) {
+    if (out == NULL) {
+        return false;
+    }
+    memset(out, 0, sizeof(*out));
+
+    /* 1. Superposed Interference Frame (64-slot Z[i], Parseval + 1-slot erasure tolerance) */
+    static const uint32_t sf_keys[4] = {3U, 17U, 42U, 61U};
+    static const flow_gint_t sf_vals[4] = {{7, -2}, {-5, 9}, {11, 4}, {-3, -8}};
+    info_sframe_t sf;
+    bool sf_ok = info_sframe_init(&sf, 6U);
+    for (uint32_t i = 0U; sf_ok && i < 4U; i++) {
+        sf_ok = info_sframe_superpose(&sf, sf_keys[i], sf_vals[i]);
+    }
+    for (uint32_t i = 0U; sf_ok && i < 4U; i++) {
+        flow_gint_t got = {0, 0};
+        if (!info_sframe_project(&sf, sf_keys[i], &got) || got.re != sf_vals[i].re ||
+            got.im != sf_vals[i].im) {
+            sf_ok = false;
+        }
+    }
+    flow_gint_t zero_proj = {0, 0};
+    if (!sf_ok || !info_sframe_project(&sf, 0U, &zero_proj) || zero_proj.re != 0 ||
+        zero_proj.im != 0) {
+        sf_ok = false;
+    }
+    uint64_t time_e = UINT64_C(0);
+    uint64_t freq_e = UINT64_C(0);
+    bool pv_ok = sf_ok && info_sframe_parseval_verify(&sf, &time_e, &freq_e) && (time_e > 0U) &&
+                 (freq_e == UINT64_C(64) * time_e);
+    bool er_ok = sf_ok && info_sframe_erase_slot(&sf, 19U);
+    for (uint32_t i = 0U; er_ok && i < 4U; i++) {
+        flow_gint_t got = {0, 0};
+        int64_t rem = 0;
+        if (!info_sframe_project_nearest(&sf, sf_keys[i], &got, &rem) || got.re != sf_vals[i].re ||
+            got.im != sf_vals[i].im) {
+            er_ok = false;
+        }
+    }
+    out->sframe_ok = sf_ok;
+    out->sframe_parseval_ok = pv_ok;
+    out->sframe_erasure_ok = er_ok;
+
+    /* 2. Dual-Basis Unitary MDL Codec ("ISP1"): Walsh-sparse, Z[i]-V coherent, PRNG red-line */
+    const size_t n_samps = 2048U; /* 32 blocks * 64 = 4096 B */
+    int16_t *dec_buf = (int16_t *)(void *)g_buf_c;
+    info_dualbasis_stats_t st_w, st_g, st_r;
+    bool dual_rt = true;
+
+    /* 2a. Walsh-sparse wave: dense in time, 2 spikes in Walsh basis */
+    for (uint32_t b = 0U; b < 32U; b++) {
+        uint32_t k1 = ((b * 5U) + 3U) & UINT32_C(63);
+        uint32_t k2 = ((b * 11U) + 19U) & UINT32_C(63);
+        if (k1 == k2) {
+            k2 = (k2 + 1U) & UINT32_C(63);
+        }
+        size_t base = (size_t)b * 64U;
+        for (uint32_t j = 0U; j < 64U; j++) {
+            int32_t s1 = (audit_walsh_parity6(k1 & j) != 0U) ? -13 : 13;
+            int32_t s2 = (audit_walsh_parity6(k2 & j) != 0U) ? -7 : 7;
+            g_i16_buf[base + j] = (int16_t)(s1 + s2);
+        }
+    }
+    size_t enc_w = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st_w);
+    size_t dec_w = info_dualbasis_decode(g_buf_b, enc_w, dec_buf, n_samps);
+    if (enc_w == 0U || dec_w != n_samps || memcmp(g_i16_buf, dec_buf, n_samps * 2U) != 0 ||
+        st_w.encoded_bytes >= st_w.raw_bytes || st_w.walsh_bytes >= st_w.time_bytes) {
+        dual_rt = false;
+    }
+
+    /* 2b. Z[i]-V coherent pattern: pre-image V^dag(x, 0)/2 so V produces sparse Z[i] mode */
+    for (uint32_t b = 0U; b < 32U; b++) {
+        size_t base = (size_t)b * 64U;
+        for (uint32_t m = 0U; m < 16U; m++) {
+            int64_t xr = (int64_t)((b + m) % 7U) - 3;
+            int64_t xi = (int64_t)(((b * 3U) + m) % 5U) - 2;
+            flow_gint_t gx = {2 * xr, 2 * xi};
+            flow_gint_t gy = {0, 0};
+            (void)flow_gint_butterfly2_adj(&gx, &gy);
+            g_i16_buf[base + (m * 4U) + 0U] = (int16_t)(gx.re >> 2);
+            g_i16_buf[base + (m * 4U) + 1U] = (int16_t)(gx.im >> 2);
+            g_i16_buf[base + (m * 4U) + 2U] = (int16_t)(gy.re >> 2);
+            g_i16_buf[base + (m * 4U) + 3U] = (int16_t)(gy.im >> 2);
+        }
+    }
+    size_t enc_g = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st_g);
+    size_t dec_g = info_dualbasis_decode(g_buf_b, enc_g, dec_buf, n_samps);
+    if (enc_g == 0U || dec_g != n_samps || memcmp(g_i16_buf, dec_buf, n_samps * 2U) != 0 ||
+        st_g.encoded_bytes >= st_g.raw_bytes || st_g.gint_bytes >= st_g.time_bytes) {
+        dual_rt = false;
+    }
+
+    /* 2c. PRNG noise: Holevo/Pigeonhole ceiling (cannot beat raw) */
+    uint64_t z = UINT64_C(0x9E3779B97F4A7C15);
+    for (size_t i = 0U; i < n_samps; i++) {
+        z += UINT64_C(0x9E3779B97F4A7C15);
+        uint64_t x = z;
+        x = (x ^ (x >> 30U)) * UINT64_C(0xBF58476D1CE4E5B9);
+        x = (x ^ (x >> 27U)) * UINT64_C(0x94D049BB133111EB);
+        x ^= (x >> 31U);
+        g_i16_buf[i] = (int16_t)(uint16_t)(x & UINT64_C(0xFFFF));
+    }
+    size_t enc_r = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st_r);
+    size_t dec_r = info_dualbasis_decode(g_buf_b, enc_r, dec_buf, n_samps);
+    if (enc_r == 0U || dec_r != n_samps || memcmp(g_i16_buf, dec_buf, n_samps * 2U) != 0 ||
+        st_r.encoded_bytes < st_r.raw_bytes) {
+        dual_rt = false;
+    }
+
+    out->walsh_raw_bytes = st_w.raw_bytes;
+    out->walsh_time_bytes = st_w.time_bytes;
+    out->walsh_basis_bytes = st_w.walsh_bytes;
+    out->walsh_encoded_bytes = st_w.encoded_bytes;
+    out->gint_raw_bytes = st_g.raw_bytes;
+    out->gint_time_bytes = st_g.time_bytes;
+    out->gint_basis_bytes = st_g.gint_bytes;
+    out->gint_encoded_bytes = st_g.encoded_bytes;
+    out->prng_raw_bytes = st_r.raw_bytes;
+    out->prng_encoded_bytes = st_r.encoded_bytes;
+    out->dual_roundtrip_ok = dual_rt;
+
+    /* 3. Holographic AME(4,6) [[3,1,2]]_6 zero 1-shard leakage + 2-of-3 recovery */
+    static const flow_eint_t c_log[6] = {{2, -1}, {0, 3}, {-4, 2}, {5, 1}, {-1, -3}, {3, 0}};
+    info_holo_ame46_t store;
+    bool holo_enc_ok = info_holo_ame46_encode(c_log, &store);
+    uint64_t expected_norm = UINT64_C(0);
+    for (uint32_t a = 0U; a < 6U; a++) {
+        expected_norm += (uint64_t)flow_eint_norm_sq_u128(c_log[a]);
+    }
+    uint64_t expected_diag = UINT64_C(36) * expected_norm;
+    out->holo_diag_norm = expected_diag;
+
+    for (uint32_t sh = 0U; holo_enc_ok && sh < 3U; sh++) {
+        uint64_t diag = UINT64_C(0);
+        if (info_holo_ame46_check_zero_leakage(&store, sh, &diag) && diag == expected_diag) {
+            out->holo_zero_leakage_shards++;
+        }
+        bool coh_ok = true;
+        for (uint32_t env = 0U; env < 6U; env++) {
+            flow_eint_t rec[6];
+            if (!info_holo_ame46_recover_2of3(&store, sh, env, rec)) {
+                coh_ok = false;
+                break;
+            }
+            for (uint32_t a = 0U; a < 6U; a++) {
+                if (rec[a].re != c_log[a].re || rec[a].om != c_log[a].om) {
+                    coh_ok = false;
+                    break;
+                }
+            }
+        }
+        if (coh_ok) {
+            out->holo_recover_2of3_shards++;
+        }
+        flow_eint_t rho_log[36];
+        if (info_holo_ame46_partial_trace_2of3(&store, sh, g_holo_rho_surv) &&
+            info_holo_ame46_recover_from_rho(g_holo_rho_surv, sh, rho_log)) {
+            bool rho_ok = true;
+            for (uint32_t a1 = 0U; a1 < 6U && rho_ok; a1++) {
+                for (uint32_t a2 = 0U; a2 < 6U; a2++) {
+                    flow_eint_t exp_entry = {0, 0};
+                    (void)flow_eint_mul(c_log[a1], flow_eint_conj(c_log[a2]), &exp_entry);
+                    flow_eint_t got_entry = rho_log[(a1 * 6U) + a2];
+                    if (got_entry.re != exp_entry.re || got_entry.om != exp_entry.om) {
+                        rho_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (rho_ok) {
+                out->holo_recover_rho_shards++;
+            }
+        }
+    }
+
+    out->ok = out->sframe_ok && out->sframe_parseval_ok && out->sframe_erasure_ok &&
+              out->dual_roundtrip_ok && (out->holo_zero_leakage_shards == 3U) &&
+              (out->holo_recover_2of3_shards == 3U) && (out->holo_recover_rho_shards == 3U);
+    return out->ok;
+}
+
+static uint32_t test_t22_superposition_storage(void) {
+    info_superpos_audit_t aud;
+    return run_superposition_audit(&aud) ? UINT32_C(0) : UINT32_C(1);
+}
+
 static int info_cmd_selftest(void) {
     uint32_t f_prim = test_t1_t4_primitives();
     uint32_t f_codec = test_t5_t7_codec_roundtrip();
     uint32_t f_sep = test_t8_t10_separation();
     uint32_t f_thy = test_t11_t16_theory_and_certs();
     uint32_t f_mdl = test_t17_alpha_mdl() + test_t18_lean_expr_alpha() + test_t19_inf2_streaming() +
-                     test_t20_numeric_mdl() + test_t21_fast_mdl();
+                     test_t20_numeric_mdl() + test_t21_fast_mdl() +
+                     test_t22_superposition_storage();
     uint32_t total = f_prim + f_codec + f_sep + f_thy + f_mdl;
     printf("[selftest] T1..T4(prim)=%s T5..T7(codec)=%s T8..T10(alg_sep)=%s "
-           "T11..T21(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl)=%s | "
-           "fails=%u\n",
+           "T11..T22(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl/"
+           "superpos)=%s | fails=%u\n",
            f_prim == 0U ? "PASS" : "FAIL", f_codec == 0U ? "PASS" : "FAIL",
            f_sep == 0U ? "PASS" : "FAIL", (f_thy + f_mdl) == 0U ? "PASS" : "FAIL", (unsigned)total);
     return (total == 0U) ? 0 : 1;
@@ -1775,6 +1995,142 @@ static int info_cmd_eval_mdl_group(int argc, char **argv) {
     return 0;
 }
 
+static int info_cmd_superpos_audit(int argc, char **argv) {
+    const char *out_json = info_parse_opt(argc, argv, 2, "--out-json");
+    info_superpos_audit_t aud;
+    bool ok = run_superposition_audit(&aud);
+    if (out_json != NULL) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        fprintf(fp,
+                "{\n"
+                "  \"sframe_ok\": %s,\n"
+                "  \"sframe_parseval_ok\": %s,\n"
+                "  \"sframe_erasure_ok\": %s,\n"
+                "  \"walsh_raw_bytes\": %u,\n"
+                "  \"walsh_time_bytes\": %u,\n"
+                "  \"walsh_basis_bytes\": %u,\n"
+                "  \"walsh_encoded_bytes\": %u,\n"
+                "  \"gint_raw_bytes\": %u,\n"
+                "  \"gint_time_bytes\": %u,\n"
+                "  \"gint_basis_bytes\": %u,\n"
+                "  \"gint_encoded_bytes\": %u,\n"
+                "  \"prng_raw_bytes\": %u,\n"
+                "  \"prng_encoded_bytes\": %u,\n"
+                "  \"dual_roundtrip_ok\": %s,\n"
+                "  \"holo_diag_norm\": %llu,\n"
+                "  \"holo_zero_leakage_shards\": %u,\n"
+                "  \"holo_recover_2of3_shards\": %u,\n"
+                "  \"holo_recover_rho_shards\": %u,\n"
+                "  \"ok\": %s\n"
+                "}\n",
+                aud.sframe_ok ? "true" : "false", aud.sframe_parseval_ok ? "true" : "false",
+                aud.sframe_erasure_ok ? "true" : "false", (unsigned)aud.walsh_raw_bytes,
+                (unsigned)aud.walsh_time_bytes, (unsigned)aud.walsh_basis_bytes,
+                (unsigned)aud.walsh_encoded_bytes, (unsigned)aud.gint_raw_bytes,
+                (unsigned)aud.gint_time_bytes, (unsigned)aud.gint_basis_bytes,
+                (unsigned)aud.gint_encoded_bytes, (unsigned)aud.prng_raw_bytes,
+                (unsigned)aud.prng_encoded_bytes, aud.dual_roundtrip_ok ? "true" : "false",
+                (unsigned long long)aud.holo_diag_norm, (unsigned)aud.holo_zero_leakage_shards,
+                (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
+                ok ? "true" : "false");
+        if (fclose(fp) != 0) {
+            return 1;
+        }
+    }
+    printf(
+        "[superpos-audit] ok=%s sframe=(proj=%s parseval=%s erase=%s) "
+        "walsh=%u->%uB gint=%u->%uB prng=%u->%uB holo=(leak0=%u/3 coh=%u/3 rho=%u/3 diag=%llu)\n",
+        ok ? "true" : "false", aud.sframe_ok ? "1" : "0", aud.sframe_parseval_ok ? "1" : "0",
+        aud.sframe_erasure_ok ? "1" : "0", (unsigned)aud.walsh_raw_bytes,
+        (unsigned)aud.walsh_encoded_bytes, (unsigned)aud.gint_raw_bytes,
+        (unsigned)aud.gint_encoded_bytes, (unsigned)aud.prng_raw_bytes,
+        (unsigned)aud.prng_encoded_bytes, (unsigned)aud.holo_zero_leakage_shards,
+        (unsigned)aud.holo_recover_2of3_shards, (unsigned)aud.holo_recover_rho_shards,
+        (unsigned long long)aud.holo_diag_norm);
+    return ok ? 0 : 1;
+}
+
+static int info_cmd_dualbasis_encode(int argc, char **argv) {
+    const char *in_p = argv[2];
+    const char *out_p = argv[3];
+    const char *out_json = info_parse_opt(argc, argv, 4, "--out-json");
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len) || len == 0U ||
+        (len & UINT32_C(127)) != 0U) {
+        (void)fprintf(stderr, "ERROR: input must be non-empty multiple of 128 bytes (64 int16)\n");
+        return 1;
+    }
+    size_t n_samps = len >> 1U;
+    for (size_t i = 0U; i < n_samps; i++) {
+        uint32_t u = (uint32_t)g_buf_a[i * 2U] | ((uint32_t)g_buf_a[(i * 2U) + 1U] << 8U);
+        g_i16_buf[i] = (int16_t)(uint16_t)u;
+    }
+    info_dualbasis_stats_t st;
+    size_t enc_len = info_dualbasis_encode(g_i16_buf, n_samps, g_buf_b, sizeof(g_buf_b), &st);
+    if (enc_len == 0U || !info_write_file(out_p, g_buf_b, enc_len)) {
+        (void)fprintf(stderr, "ERROR: dualbasis encode/write failed\n");
+        return 1;
+    }
+    if (out_json != NULL) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp == NULL) {
+            return 1;
+        }
+        fprintf(fp,
+                "{\n"
+                "  \"n_blocks\": %u,\n"
+                "  \"raw_bytes\": %u,\n"
+                "  \"time_bytes\": %u,\n"
+                "  \"walsh_bytes\": %u,\n"
+                "  \"gint_bytes\": %u,\n"
+                "  \"encoded_bytes\": %u,\n"
+                "  \"blocks_time\": %u,\n"
+                "  \"blocks_walsh\": %u,\n"
+                "  \"blocks_gint\": %u,\n"
+                "  \"blocks_raw\": %u\n"
+                "}\n",
+                (unsigned)st.n_blocks, (unsigned)st.raw_bytes, (unsigned)st.time_bytes,
+                (unsigned)st.walsh_bytes, (unsigned)st.gint_bytes, (unsigned)st.encoded_bytes,
+                (unsigned)st.blocks_time, (unsigned)st.blocks_walsh, (unsigned)st.blocks_gint,
+                (unsigned)st.blocks_raw);
+        if (fclose(fp) != 0) {
+            return 1;
+        }
+    }
+    printf("[dualbasis-encode] %uB -> %uB (t=%u w=%u g=%u | blks t=%u w=%u g=%u raw=%u)\n",
+           (unsigned)st.raw_bytes, (unsigned)st.encoded_bytes, (unsigned)st.time_bytes,
+           (unsigned)st.walsh_bytes, (unsigned)st.gint_bytes, (unsigned)st.blocks_time,
+           (unsigned)st.blocks_walsh, (unsigned)st.blocks_gint, (unsigned)st.blocks_raw);
+    return 0;
+}
+
+static int info_cmd_dualbasis_decode(const char *in_p, const char *out_p) {
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len)) {
+        (void)fprintf(stderr, "ERROR: cannot read %s\n", in_p);
+        return 1;
+    }
+    size_t n_samps = info_dualbasis_decode(g_buf_a, len, g_i16_buf, sizeof(g_i16_buf) >> 1U);
+    if (n_samps == 0U || (n_samps * 2U) > sizeof(g_buf_b)) {
+        (void)fprintf(stderr, "ERROR: invalid ISP1 stream %s\n", in_p);
+        return 1;
+    }
+    for (size_t i = 0U; i < n_samps; i++) {
+        uint32_t u = (uint32_t)(uint16_t)g_i16_buf[i];
+        g_buf_b[i * 2U] = (uint8_t)(u & UINT32_C(0xFF));
+        g_buf_b[(i * 2U) + 1U] = (uint8_t)((u >> 8U) & UINT32_C(0xFF));
+    }
+    if (!info_write_file(out_p, g_buf_b, n_samps * 2U)) {
+        (void)fprintf(stderr, "ERROR: write failed %s\n", out_p);
+        return 1;
+    }
+    printf("[dualbasis-decode] %zuB -> %zuB\n", len, n_samps * 2U);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     bool is_help = (argc >= 2 && (info_cstr_eq(argv[1], "-h") || info_cstr_eq(argv[1], "--help")));
     if (argc < 2 || is_help) {
@@ -1791,6 +2147,9 @@ int main(int argc, char **argv) {
             "[--out-json <p>] <f1> ...\n"
             "  info causal-mdl <x_file> <y_file> [--out-json <p>]\n"
             "  info classify-<ctw|separation|delsarte|causal> [--out-json <p>]\n"
+            "  info superpos-audit [--out-json <p>]\n"
+            "  info dualbasis-encode <in_i16_bin> <out.isp1> [--out-json <p>]\n"
+            "  info dualbasis-decode <in.isp1> <out_i16_bin>\n"
             "  info hunt <alg-blindspot|ctw-switch|delsarte-gap|balke-pearl|causal-mdl> "
             "[--seed <u64>] [--out-lean <p>] [--out-fir <p>] [--out-json <p>]\n");
         return is_help ? 0 : 1;
@@ -1836,6 +2195,15 @@ int main(int argc, char **argv) {
     }
     if (info_cstr_eq(argv[1], "classify-causal")) {
         return info_cmd_classify_causal(info_parse_opt(argc, argv, 2, "--out-json"));
+    }
+    if (info_cstr_eq(argv[1], "superpos-audit")) {
+        return info_cmd_superpos_audit(argc, argv);
+    }
+    if (info_cstr_eq(argv[1], "dualbasis-encode") && argc >= 4) {
+        return info_cmd_dualbasis_encode(argc, argv);
+    }
+    if (info_cstr_eq(argv[1], "dualbasis-decode") && argc >= 4) {
+        return info_cmd_dualbasis_decode(argv[2], argv[3]);
     }
     if (info_cstr_eq(argv[1], "hunt") && argc >= 3) {
         return info_cmd_hunt(argc, argv);
