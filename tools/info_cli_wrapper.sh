@@ -13,6 +13,7 @@ High-Level Ecosystem & Code Audit (Python):
   info history [opts]               Git history ΔMDL & artifact drift audit
   info sabotage [opts]              45-mutant single-fault Ring-0 integrity check
   info distill [opts]               Lean proof distillation & MDL benchmark
+  info physical-kt [opts]           Physical-cost Levin Kt & Law-MDL evaluator
   info infp-bench [opts]            Fleet-wide .infp v2 Proof-DAG transport benchmark
 
 Fast Pure-GPR Ring-0 Core (C17):
@@ -99,9 +100,13 @@ case "${1}" in
         shift
         exec python3 "${INFO_HOME}/tools/info_lean_distill.py" "$@"
         ;;
+    physical-kt)
+        shift
+        exec python3 "${INFO_HOME}/tools/info_physical_kt.py" "$@"
+        ;;
     infp-bench)
         shift
-        exec python3 "${INFO_HOME}/tools/infp_transport_bench.py" "$@"
+        exec python3 "${INFO_HOME}/experiments/infp_transport_bench.py" "$@"
         ;;
     *)
         if [[ ! -x "$C_BIN" ]]; then
