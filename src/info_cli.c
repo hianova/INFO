@@ -1,4 +1,5 @@
 #include "info_cert.h"
+#include "info_superpos_ml_ring0.h"
 #include "info_superpos_ring0.h"
 
 #include <stdio.h>
@@ -1116,7 +1117,10 @@ static bool run_superposition_audit(info_superpos_audit_t *out) {
 
 static uint32_t test_t22_superposition_storage(void) {
     info_superpos_audit_t aud;
-    return run_superposition_audit(&aud) ? UINT32_C(0) : UINT32_C(1);
+    if (!run_superposition_audit(&aud)) {
+        return UINT32_C(1);
+    }
+    return (info_superpos_ml_ring0_selftest() == 0) ? UINT32_C(0) : UINT32_C(1);
 }
 
 static int info_cmd_selftest(void) {
