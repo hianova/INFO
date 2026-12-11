@@ -47,7 +47,7 @@
 
 ## 3. Isolated Read-Only DeepMind `PaperLib/Computability/KolmogorovComplexity`
 
-- Path: `/Users/kuangtalin/.gemini/antigravity/brain/c0908dfc-3688-4bf3-becc-07730a056433/scratch/formal_papers/PaperLib/Computability/KolmogorovComplexity`
+- Path: `<isolated_scratch>/formal_papers/PaperLib/Computability/KolmogorovComplexity`
 - Precompiled `.olean` count: `0` (Mathlib-dependent source tree; `.infp v2` kernel DAG requires compiled `.olean`s, so Ring-0 `info_eval_fast_mdl`, full Hutter `eval-bpb`, `INF2` streaming, and `alpha-canon`/`alpha-ncd` are measured directly on all `27` Lean files).
 - Full Hutter `eval-bpb`: `164,160.3 B` (`1.037 bpb` in `3281.1 ms`) vs `info_eval_fast_mdl`: `332,925.1 B` (`2.103 bpb` in `425.4 ms`, `7.7x` faster) vs `INF2`: `154,336 B` (`0.975 bpb`, `8.21x`, SHA-256 exact).
 
@@ -80,7 +80,7 @@
 
 ## 4. Isolated Read-Only OpenAI `OAI/Algorithms/SubexponentialSAT`
 
-- Path: `/Users/kuangtalin/.gemini/antigravity/brain/c0908dfc-3688-4bf3-becc-07730a056433/scratch/openai_math/lean/OAI/Algorithms/SubexponentialSAT`
+- Path: `<isolated_scratch>/openai_math/lean/OAI/Algorithms/SubexponentialSAT`
 - Precompiled `.olean` count: `0` (`3,977` Lean files, `35,509,858` B, `710,320` lines, `33,421` theorems/lemmas, `23,955` defs/structures, `0` `sorry`, `0` `axiom`, `0` `native_decide`, `0` `import all`).
 - Full corpus `info_eval_fast_mdl` (`11` shards): **10,082,724.9 B** (`2.271 bpb` in `6455.6 ms`, `5.25 MB/s`).
 - Full corpus α-canonicalized `fast_mdl`: **6,148,569.6 B** (`1.385 bpb`, `+39.0%` vs raw `fast_mdl`).
