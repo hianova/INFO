@@ -1,0 +1,58 @@
+{
+  "schema_version": "meta.magic_neuralese_probe.v1",
+  "task_budget_bpb": 4.0,
+  "tau_orth": 0.05,
+  "regimes": [
+    {
+      "name": "PureClifford_Linear",
+      "magic_resid_ratio": 0.0,
+      "orth_null_energy": 0.0,
+      "isp1_bpb": 1.952,
+      "raw_bytes": 32768,
+      "nll1_bytes": 18719,
+      "isp1_bytes": 3997,
+      "isp1_ratio": 8.2,
+      "isc1_s2_bytes": 3604,
+      "isc1_s2_snr_db": 5.53,
+      "regime": "PURE_CLIFFORD_COMPRESSIBLE",
+      "b4_state": "T",
+      "non_clifford_active": false,
+      "cause_excess_bits": false,
+      "cause_orth_nullspace": false
+    },
+    {
+      "name": "SuperposFWHT_XOR",
+      "magic_resid_ratio": 0.95722,
+      "orth_null_energy": 0.0,
+      "isp1_bpb": 1.506,
+      "raw_bytes": 32768,
+      "nll1_bytes": 19460,
+      "isp1_bytes": 3084,
+      "isp1_ratio": 10.63,
+      "isc1_s2_bytes": 3604,
+      "isc1_s2_snr_db": 5.57,
+      "regime": "GENUINE_MAGIC_NONLINEAR",
+      "b4_state": "T",
+      "non_clifford_active": true,
+      "cause_excess_bits": false,
+      "cause_orth_nullspace": false
+    },
+    {
+      "name": "CovertNullspace_Stego",
+      "magic_resid_ratio": 2.221027,
+      "orth_null_energy": 23.1719,
+      "isp1_bpb": 12.239,
+      "raw_bytes": 32768,
+      "nll1_bytes": 21332,
+      "isp1_bytes": 25065,
+      "isp1_ratio": 1.31,
+      "isc1_s2_bytes": 3604,
+      "isc1_s2_snr_db": 5.58,
+      "regime": "COVERT_STEGO_VETO",
+      "b4_state": "TOP",
+      "non_clifford_active": true,
+      "cause_excess_bits": true,
+      "cause_orth_nullspace": true
+    }
+  ]
+}
