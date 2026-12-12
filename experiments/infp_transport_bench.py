@@ -118,7 +118,6 @@ def _build_curated_targets(nature_root: Path) -> List[LeanTarget]:
         ("ECON", "EconIbnrAsl", "EconIbnrAsl", lp(nature_root / "ECON" / "build"), nature_root / "ECON" / "build" / "EconIbnrAsl.olean", "Domain"),
         ("CHEM", "ChemCert", "ChemCert", lp(nature_root / "CHEM" / "build"), nature_root / "CHEM" / "build" / "ChemCert.olean", "Domain"),
         ("CHEM", "MolecularBundle", "MolecularBundle", lp(nature_root / "CHEM" / "build"), nature_root / "CHEM" / "build" / "MolecularBundle.olean", "Domain"),
-        ("EVAL", "Eval.EvalV4Theory", "Eval", lp(nature_root / "EVAL" / "build" / "lean"), nature_root / "EVAL" / "build" / "lean" / "Eval" / "EvalV4Theory.olean", "Domain"),
         ("NODE", "Node.Theory", "Node", lp(nature_root / "NODE" / "build" / "lean"), nature_root / "NODE" / "build" / "lean" / "Node" / "Theory.olean", "Domain"),
         ("QUA", "Qua.QeccCliffordT", "Qua.QeccCliffordT", lp(nature_root / "QUA" / "build" / "lean"), nature_root / "QUA" / "build" / "lean" / "Qua" / "QeccCliffordT.olean", "Domain"),
         ("ROBO", "RoboSafety", "RoboSafety", lp(nature_root / "ROBO" / "build" / "lean"), nature_root / "ROBO" / "build" / "lean" / "RoboSafety.olean", "Domain"),
