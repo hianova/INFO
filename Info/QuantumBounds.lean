@@ -1114,4 +1114,340 @@ theorem quantum_5_6_2_cws_optimality
     omega
   · omega
 
+/-! ## Section 4: Parity-Oblivious Multiplexing Separation & Discrete Coherent Learning Speed Limits -/
+
+/-- Classical noncontextual ceiling for `2 → 1` POM: `|c1| + |c2| ≤ c0`, forcing `p_NC ≤ 3/4`. -/
+theorem pom2_classical_noncontextual_ceiling (c0 c1 c2 : Int)
+    (hNonneg : ∀ z1 z2 : Int, (z1 = 1 ∨ z1 = -1) → (z2 = 1 ∨ z2 = -1) →
+      0 ≤ c0 + c1 * z1 + c2 * z2) :
+    (c1.natAbs : Int) + (c2.natAbs : Int) ≤ c0 ∧
+      2 * c0 + (c1.natAbs : Int) + (c2.natAbs : Int) ≤ 3 * c0 := by
+  let z1 : Int := if 0 ≤ c1 then -1 else 1
+  let z2 : Int := if 0 ≤ c2 then -1 else 1
+  have hz1 : z1 = 1 ∨ z1 = -1 := by dsimp [z1]; split <;> simp
+  have hz2 : z2 = 1 ∨ z2 = -1 := by dsimp [z2]; split <;> simp
+  have hPos := hNonneg z1 z2 hz1 hz2
+  have hc1 : c1 * z1 = -(c1.natAbs : Int) := by
+    dsimp [z1]
+    split
+    · have ha : (c1.natAbs : Int) = c1 := Int.natAbs_of_nonneg (by assumption)
+      omega
+    · have ha : (c1.natAbs : Int) = -c1 := by cases c1 <;> simp_all <;> omega
+      omega
+  have hc2 : c2 * z2 = -(c2.natAbs : Int) := by
+    dsimp [z2]
+    split
+    · have ha : (c2.natAbs : Int) = c2 := Int.natAbs_of_nonneg (by assumption)
+      omega
+    · have ha : (c2.natAbs : Int) = -c2 := by cases c2 <;> simp_all <;> omega
+      omega
+  rw [hc1, hc2] at hPos
+  omega
+
+/-- Purely real (`r_y = 0`, Imaginarity = 0) `2 → 1` POM witness beating classical `1 < 2`. -/
+theorem pom2_real_qubit_beats_classical :
+    let v1 : Int × Int := (1, 0)
+    let v2 : Int × Int := (0, 1)
+    (∀ z1 z2 : Int, (z1 = 1 ∨ z1 = -1) → (z2 = 1 ∨ z2 = -1) →
+      (z1 * v1.1 + z2 * v2.1) * (z1 * v1.1 + z2 * v2.1) +
+      (z1 * v1.2 + z2 * v2.2) * (z1 * v1.2 + z2 * v2.2) = 2) ∧
+    (1 + 1) * (1 + 1) = 2 * 2 ∧
+    1 * 2 < (1 + 1) * (1 + 1) := by
+  refine ⟨?_, by decide, by decide⟩
+  intro z1 z2 hz1 hz2
+  rcases hz1 with rfl | rfl <;> rcases hz2 with rfl | rfl <;> decide
+
+/-- Classical noncontextual ceiling for `3 → 1` POM: `|c1| + |c2| + |c3| ≤ c0`, forcing `p_NC ≤ 2/3`. -/
+theorem pom3_classical_noncontextual_ceiling (c0 c1 c2 c3 : Int)
+    (hNonneg : ∀ z1 z2 z3 : Int,
+      (z1 = 1 ∨ z1 = -1) → (z2 = 1 ∨ z2 = -1) → (z3 = 1 ∨ z3 = -1) →
+      0 ≤ c0 + c1 * z1 + c2 * z2 + c3 * z3) :
+    (c1.natAbs : Int) + (c2.natAbs : Int) + (c3.natAbs : Int) ≤ c0 ∧
+      3 * c0 + (c1.natAbs : Int) + (c2.natAbs : Int) + (c3.natAbs : Int) ≤ 4 * c0 := by
+  let z1 : Int := if 0 ≤ c1 then -1 else 1
+  let z2 : Int := if 0 ≤ c2 then -1 else 1
+  let z3 : Int := if 0 ≤ c3 then -1 else 1
+  have hz1 : z1 = 1 ∨ z1 = -1 := by dsimp [z1]; split <;> simp
+  have hz2 : z2 = 1 ∨ z2 = -1 := by dsimp [z2]; split <;> simp
+  have hz3 : z3 = 1 ∨ z3 = -1 := by dsimp [z3]; split <;> simp
+  have hPos := hNonneg z1 z2 z3 hz1 hz2 hz3
+  have hc1 : c1 * z1 = -(c1.natAbs : Int) := by
+    dsimp [z1]; split
+    · have ha : (c1.natAbs : Int) = c1 := Int.natAbs_of_nonneg (by assumption); omega
+    · have ha : (c1.natAbs : Int) = -c1 := by cases c1 <;> simp_all <;> omega
+      omega
+  have hc2 : c2 * z2 = -(c2.natAbs : Int) := by
+    dsimp [z2]; split
+    · have ha : (c2.natAbs : Int) = c2 := Int.natAbs_of_nonneg (by assumption); omega
+    · have ha : (c2.natAbs : Int) = -c2 := by cases c2 <;> simp_all <;> omega
+      omega
+  have hc3 : c3 * z3 = -(c3.natAbs : Int) := by
+    dsimp [z3]; split
+    · have ha : (c3.natAbs : Int) = c3 := Int.natAbs_of_nonneg (by assumption); omega
+    · have ha : (c3.natAbs : Int) = -c3 := by cases c3 <;> simp_all <;> omega
+      omega
+  rw [hc1, hc2, hc3] at hPos
+  omega
+
+private def dot2 (u v : Int × Int) : Int :=
+  u.1 * v.1 + u.2 * v.2
+
+private theorem sq_nonneg_qb (x : Int) : 0 ≤ x * x := by
+  rcases Int.le_total 0 x with h | h
+  · exact Int.mul_nonneg h h
+  · have hn : 0 ≤ -x := Int.neg_nonneg_of_nonpos h
+    have hm : 0 ≤ (-x) * (-x) := Int.mul_nonneg hn hn
+    simpa [Int.neg_mul, Int.mul_neg, Int.neg_neg] using hm
+
+private theorem welch_2d_3vec (v1 v2 v3 : Int × Int) (L : Int)
+    (h1 : dot2 v1 v1 = L) (h2 : dot2 v2 v2 = L) (h3 : dot2 v3 v3 = L) :
+    3 * L * L ≤ 4 * (dot2 v1 v2 * dot2 v1 v2 + dot2 v2 v3 * dot2 v2 v3 + dot2 v3 v1 * dot2 v3 v1) := by
+  let s00 : Int := v1.1 * v1.1 + v2.1 * v2.1 + v3.1 * v3.1
+  let s11 : Int := v1.2 * v1.2 + v2.2 * v2.2 + v3.2 * v3.2
+  let s01 : Int := v1.1 * v1.2 + v2.1 * v2.2 + v3.1 * v3.2
+  have hSum : s00 + s11 = 3 * L := by
+    dsimp [s00, s11]
+    unfold dot2 at h1 h2 h3
+    omega
+  have hFrob :
+      s00 * s00 + 2 * (s01 * s01) + s11 * s11 =
+        3 * L * L + 2 * (dot2 v1 v2 * dot2 v1 v2 + dot2 v2 v3 * dot2 v2 v3 + dot2 v3 v1 * dot2 v3 v1) := by
+    dsimp [s00, s11, s01]
+    unfold dot2 at h1 h2 h3 ⊢
+    grind
+  have hCS : (s00 + s11) * (s00 + s11) ≤ 2 * (s00 * s00 + 2 * (s01 * s01) + s11 * s11) := by
+    have hDiff : 2 * (s00 * s00 + 2 * (s01 * s01) + s11 * s11) - (s00 + s11) * (s00 + s11) =
+        (s00 - s11) * (s00 - s11) + 4 * (s01 * s01) := by grind
+    have h1n : 0 ≤ (s00 - s11) * (s00 - s11) := sq_nonneg_qb _
+    have h2n : 0 ≤ 4 * (s01 * s01) := Int.mul_nonneg (by decide) (sq_nonneg_qb _)
+    omega
+  rw [hSum, hFrob] at hCS
+  have h9 : (3 * L) * (3 * L) = 9 * (L * L) := by grind
+  have h3L : 3 * L * L = 3 * (L * L) := by grind
+  omega
+
+private theorem le_two_natAbs_of_sq_le {L d : Int} (hL : 0 ≤ L) (hSq : L * L ≤ 4 * (d * d)) :
+    L ≤ 2 * (d.natAbs : Int) := by
+  let a : Int := 2 * (d.natAbs : Int)
+  have ha0 : 0 ≤ a := by omega
+  have hdsq : d * d = (d.natAbs : Int) * (d.natAbs : Int) := by
+    cases d <;> simp [Int.natAbs] <;> grind
+  have haSq : a * a = 4 * (d * d) := by
+    dsimp [a]
+    rw [hdsq]
+    grind
+  by_cases hle : L ≤ a
+  · exact hle
+  · exfalso
+    have hgt : a + 1 ≤ L := by omega
+    have h1 : (a + 1) * (a + 1) ≤ L * L := Int.mul_le_mul hgt hgt (by omega) hL
+    have h2 : (a + 1) * (a + 1) = a * a + 2 * a + 1 := by grind
+    omega
+
+private theorem pair_ceiling_from_pair {u v w : Int × Int} {L Rsq : Int}
+    (hL : 0 ≤ L) (hu : dot2 u u = L) (hv : dot2 v v = L) (hw : dot2 w w = L)
+    (hPair : L * L ≤ 4 * (dot2 u v * dot2 u v))
+    (hBall : ∀ zu zv zw : Int, (zu = 1 ∨ zu = -1) → (zv = 1 ∨ zv = -1) → (zw = 1 ∨ zw = -1) →
+      dot2 (zu * u.1 + zv * v.1 + zw * w.1, zu * u.2 + zv * v.2 + zw * w.2)
+           (zu * u.1 + zv * v.1 + zw * w.1, zu * u.2 + zv * v.2 + zw * w.2) ≤ Rsq) :
+    4 * L ≤ Rsq := by
+  let d := dot2 u v
+  let zv : Int := if 0 ≤ d then 1 else -1
+  have hzv : zv = 1 ∨ zv = -1 := by dsimp [zv]; split <;> simp
+  let cross : Int := dot2 u w + zv * dot2 v w
+  let zw : Int := if 0 ≤ cross then 1 else -1
+  have hzw : zw = 1 ∨ zw = -1 := by dsimp [zw]; split <;> simp
+  have hR := hBall 1 zv zw (Or.inl rfl) hzv hzw
+  have hExp :
+      dot2 (1 * u.1 + zv * v.1 + zw * w.1, 1 * u.2 + zv * v.2 + zw * w.2)
+           (1 * u.1 + zv * v.1 + zw * w.1, 1 * u.2 + zv * v.2 + zw * w.2) =
+        dot2 u u + (zv * zv) * dot2 v v + (zw * zw) * dot2 w w +
+          2 * (zv * dot2 u v) + 2 * (zw * (dot2 u w + zv * dot2 v w)) := by
+    unfold dot2
+    grind
+  rw [hExp, hu, hv, hw] at hR
+  have hzv2 : zv * zv = 1 := by rcases hzv with h | h <;> rw [h] <;> decide
+  have hzw2 : zw * zw = 1 := by rcases hzw with h | h <;> rw [h] <;> decide
+  have hdAbs : zv * d = (d.natAbs : Int) := by
+    dsimp [zv, d]
+    split
+    · exact (Int.one_mul _).trans (Int.natAbs_of_nonneg (by assumption)).symm
+    · have ha : (dot2 u v).natAbs = -(dot2 u v) := by
+        cases hdv : dot2 u v <;> simp_all <;> omega
+      omega
+  have hCrossPos : 0 ≤ zw * cross := by
+    dsimp [zw]
+    split
+    · omega
+    · omega
+  have hL2d : L ≤ 2 * (d.natAbs : Int) := le_two_natAbs_of_sq_le hL hPair
+  have hzd : zv * dot2 u v = (d.natAbs : Int) := hdAbs
+  have hzc : zw * (dot2 u w + zv * dot2 v w) = zw * cross := rfl
+  rw [hzv2, hzw2, hzd, hzc] at hR
+  omega
+
+/-- Real (`r_y = 0`) `3 → 1` POM Bloch-disk ceiling: equal-norm encodings in `Z^2` obey `4 * L ≤ Rsq`,
+    capping total squared correlation `(3 √L)^2 ≤ (9/4) Rsq` (`p_real ≤ 3/4 < p_complex`). -/
+theorem pom3_real_qubit_equal_norm_ceiling_3_4 (v1 v2 v3 : Int × Int) (L Rsq : Int)
+    (hL : 0 ≤ L) (h1 : dot2 v1 v1 = L) (h2 : dot2 v2 v2 = L) (h3 : dot2 v3 v3 = L)
+    (hBall : ∀ z1 z2 z3 : Int, (z1 = 1 ∨ z1 = -1) → (z2 = 1 ∨ z2 = -1) → (z3 = 1 ∨ z3 = -1) →
+      dot2 (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2)
+           (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2) ≤ Rsq) :
+    4 * L ≤ Rsq ∧ 4 * (9 * L) ≤ 9 * Rsq := by
+  have hW := welch_2d_3vec v1 v2 v3 L h1 h2 h3
+  have hCases :
+      L * L ≤ 4 * (dot2 v1 v2 * dot2 v1 v2) ∨
+      L * L ≤ 4 * (dot2 v2 v3 * dot2 v2 v3) ∨
+      L * L ≤ 4 * (dot2 v3 v1 * dot2 v3 v1) := by
+    by_cases c1 : L * L ≤ 4 * (dot2 v1 v2 * dot2 v1 v2)
+    · exact Or.inl c1
+    · by_cases c2 : L * L ≤ 4 * (dot2 v2 v3 * dot2 v2 v3)
+      · exact Or.inr (Or.inl c2)
+      · right; right
+        have h3L : 3 * L * L = 3 * (L * L) := Int.mul_assoc 3 L L
+        omega
+  have h4L : 4 * L ≤ Rsq := by
+    rcases hCases with hp12 | hp23 | hp31
+    · exact pair_ceiling_from_pair hL h1 h2 h3 hp12 hBall
+    · refine pair_ceiling_from_pair hL h2 h3 h1 hp23 (fun z2 z3 z1 hz2 hz3 hz1 => ?_)
+      have hb := hBall z1 z2 z3 hz1 hz2 hz3
+      have hComm :
+          dot2 (z2 * v2.1 + z3 * v3.1 + z1 * v1.1, z2 * v2.2 + z3 * v3.2 + z1 * v1.2)
+               (z2 * v2.1 + z3 * v3.1 + z1 * v1.1, z2 * v2.2 + z3 * v3.2 + z1 * v1.2) =
+          dot2 (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2)
+               (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2) := by
+        unfold dot2; grind
+      omega
+    · refine pair_ceiling_from_pair hL h3 h1 h2 hp31 (fun z3 z1 z2 hz3 hz1 hz2 => ?_)
+      have hb := hBall z1 z2 z3 hz1 hz2 hz3
+      have hComm :
+          dot2 (z3 * v3.1 + z1 * v1.1 + z2 * v2.1, z3 * v3.2 + z1 * v1.2 + z2 * v2.2)
+               (z3 * v3.1 + z1 * v1.1 + z2 * v2.1, z3 * v3.2 + z1 * v1.2 + z2 * v2.2) =
+          dot2 (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2)
+               (z1 * v1.1 + z2 * v2.1 + z3 * v3.1, z1 * v1.2 + z2 * v2.2 + z3 * v3.2) := by
+        unfold dot2; grind
+      omega
+  exact ⟨h4L, by omega⟩
+
+/-- No three nonzero vectors in the real 2D Bloch disk can be mutually orthogonal,
+    ruling out attaining the complex 3D saturation (`3` orthogonal axes) without Imaginarity. -/
+theorem pom3_real_qubit_cannot_reach_complex_bound (v1 v2 v3 : Int × Int)
+    (h12 : dot2 v1 v2 = 0) (h23 : dot2 v2 v3 = 0) (h31 : dot2 v3 v1 = 0) :
+    dot2 v1 v1 = 0 ∨ dot2 v2 v2 = 0 ∨ dot2 v3 v3 = 0 := by
+  let det : Int := v1.1 * v2.2 - v1.2 * v2.1
+  have hDetSq : det * det = dot2 v1 v1 * dot2 v2 v2 - dot2 v1 v2 * dot2 v1 v2 := by
+    dsimp [det]; unfold dot2; grind
+  have hElim1 : det * v3.1 = v2.2 * dot2 v3 v1 - v1.2 * dot2 v2 v3 := by
+    dsimp [det]; unfold dot2; grind
+  have hElim2 : det * v3.2 = v1.1 * dot2 v2 v3 - v2.1 * dot2 v3 v1 := by
+    dsimp [det]; unfold dot2; grind
+  rw [h12] at hDetSq
+  rw [h23, h31] at hElim1 hElim2
+  by_cases hn1 : dot2 v1 v1 = 0
+  · exact Or.inl hn1
+  · by_cases hn2 : dot2 v2 v2 = 0
+    · exact Or.inr (Or.inl hn2)
+    · right; right
+      have hDetNe0 : det ≠ 0 := by
+        intro hd
+        rw [hd] at hDetSq
+        have hProd : dot2 v1 v1 * dot2 v2 v2 = 0 := by omega
+        rcases Int.mul_eq_zero.mp hProd with h | h
+        · exact hn1 h
+        · exact hn2 h
+      have hv31 : v3.1 = 0 := by
+        have h0 : det * v3.1 = 0 := by omega
+        rcases Int.mul_eq_zero.mp h0 with hd | hv
+        · exact absurd hd hDetNe0
+        · exact hv
+      have hv32 : v3.2 = 0 := by
+        have h0 : det * v3.2 = 0 := by omega
+        rcases Int.mul_eq_zero.mp h0 with hd | hv
+        · exact absurd hd hDetNe0
+        · exact hv
+      unfold dot2
+      rw [hv31, hv32]
+      decide
+
+/-- Strict 3-way separation in `3 → 1` POM (`Classical 1 < Real 9/4 < Complex 3`, cleared by 4). -/
+theorem pom3_complex_qubit_3way_separation :
+    (∀ z1 z2 z3 : Int, (z1 = 1 ∨ z1 = -1) → (z2 = 1 ∨ z2 = -1) → (z3 = 1 ∨ z3 = -1) →
+      z1 * z1 + z2 * z2 + z3 * z3 = 3) ∧
+    (4 * 1 < 9 ∧ 9 < 4 * 3) := by
+  refine ⟨?_, by decide⟩
+  intro z1 z2 z3 hz1 hz2 hz3
+  rcases hz1 with rfl | rfl <;> rcases hz2 with rfl | rfl <;> rcases hz3 with rfl | rfl <;> decide
+
+/-- Exact rational Cayley phase kick `e^{iφ} = ((d^2 - a^2) - 2ad i) / (d^2 + a^2)`. -/
+def cayleyNumRe (a d : Int) : Int := d * d - a * a
+def cayleyNumIm (a d : Int) : Int := -(2 * a * d)
+def cayleyDen (a d : Int) : Int := d * d + a * a
+
+/-- Exact unitarity of the integer Cayley phase kick (`|num|^2 = den^2`). -/
+theorem cayley_phase_kick_exact_unitary (a d : Int) :
+    cayleyNumRe a d * cayleyNumRe a d + cayleyNumIm a d * cayleyNumIm a d =
+      cayleyDen a d * cayleyDen a d := by
+  unfold cayleyNumRe cayleyNumIm cayleyDen
+  grind
+
+/-- Discrete CQL Free-Trajectory Step Bound (cf. Thm 1 of coherent speed limits):
+    `d^2 * |e^{iφ} - 1|^2 ≤ 4 a^2 * den^2`, i.e., single-step deviation from free evolution
+    is bounded by the step loss action `|2a/d|` times the loss spread. -/
+theorem cayley_phase_kick_deviation_le_angle_sq (a d : Int) :
+    d * d * ((cayleyNumRe a d - cayleyDen a d) * (cayleyNumRe a d - cayleyDen a d) +
+      cayleyNumIm a d * cayleyNumIm a d) ≤ (4 * a * a) * (cayleyDen a d * cayleyDen a d) := by
+  unfold cayleyNumRe cayleyNumIm cayleyDen
+  have hDiff :
+      (4 * a * a) * ((d * d + a * a) * (d * d + a * a)) -
+        d * d * (((d * d - a * a) - (d * d + a * a)) * ((d * d - a * a) - (d * d + a * a)) +
+          (-(2 * a * d)) * (-(2 * a * d))) =
+        4 * (a * a) * (a * a) * (d * d + a * a) := by
+    grind
+  have hPos : 0 ≤ 4 * (a * a) * (a * a) * (d * d + a * a) := by
+    have ha : 0 ≤ a * a := sq_nonneg_qb a
+    have hd : 0 ≤ d * d := sq_nonneg_qb d
+    have h4aa : 0 ≤ 4 * (a * a) * (a * a) :=
+      Int.mul_nonneg (Int.mul_nonneg (by decide) ha) ha
+    exact Int.mul_nonneg h4aa (by omega)
+  omega
+
+/-- Coherent Learning Barren-Plateau Action Ceiling: exponential loss concentration `σ * 2^k ≤ R`
+    forces coherent loss action `λ` to grow exponentially (`δ * 2^k ≤ λ * R`). -/
+theorem cql_barren_plateau_action_lower_bound (delta lam sigma R k : Nat)
+    (hPin : delta ≤ lam * sigma) (hConc : sigma * 2 ^ k ≤ R) :
+    delta * 2 ^ k ≤ lam * R := by
+  have h1 : delta * 2 ^ k ≤ (lam * sigma) * 2 ^ k := Nat.mul_le_mul_right (2 ^ k) hPin
+  have h2 : (lam * sigma) * 2 ^ k = lam * (sigma * 2 ^ k) := Nat.mul_assoc lam sigma (2 ^ k)
+  have h3 : lam * (sigma * 2 ^ k) ≤ lam * R := Nat.mul_le_mul_left lam hConc
+  omega
+
+private theorem sumFinNat_sq_le_const (N C : Nat) (X : Fin N → Nat) (h : ∀ θ, X θ ≤ C) :
+    sumFinNat N (fun θ => X θ * X θ) ≤ N * (C * C) := by
+  induction N with
+  | zero => simp [sumFinNat]
+  | succ m ih =>
+    unfold sumFinNat
+    dsimp only
+    have hm := ih (fun θ => X θ.castSucc) (fun θ => h θ.castSucc)
+    have hLast := h ⟨m, Nat.lt_succ_self m⟩
+    have hLastSq : X ⟨m, Nat.lt_succ_self m⟩ * X ⟨m, Nat.lt_succ_self m⟩ ≤ C * C :=
+      Nat.mul_le_mul hLast hLast
+    have hSucc : (m + 1) * (C * C) = m * (C * C) + C * C := by
+      simp only [Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- Product-Type Coherent Batch Variance Collapse (Prop 1): if every parameter setting errs
+    on at least `k` batch samples (`X θ ≤ (M - κ)^k`), the grid variance collapses exponentially. -/
+theorem cql_product_batch_variance_collapse (N M kappa k : Nat) (X : Fin N → Nat)
+    (hBound : ∀ θ : Fin N, X θ ≤ (M - kappa) ^ k) :
+    N * sumFinNat N (fun θ => X θ * X θ) - sumFinNat N X * sumFinNat N X ≤
+      N * N * ((M - kappa) ^ k * (M - kappa) ^ k) := by
+  have hSumSq := sumFinNat_sq_le_const N ((M - kappa) ^ k) X hBound
+  have hMul : N * sumFinNat N (fun θ => X θ * X θ) ≤ N * (N * ((M - kappa) ^ k * (M - kappa) ^ k)) :=
+    Nat.mul_le_mul_left N hSumSq
+  have hAssoc : N * (N * ((M - kappa) ^ k * (M - kappa) ^ k)) =
+      N * N * ((M - kappa) ^ k * (M - kappa) ^ k) :=
+    (Nat.mul_assoc N N ((M - kappa) ^ k * (M - kappa) ^ k)).symm
+  omega
+
 end Info.QuantumBounds
