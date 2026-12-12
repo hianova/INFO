@@ -76,7 +76,7 @@ def main() -> int:
 
         # 2. .infp v2 Proof-DAG export -> pack -> info_decomp SHA-256 verification on Info.Theory
         lean_bin = find_lean_bin()
-        lpath = str(ROOT / "build" / "lean")
+        lpath = f"{ROOT / 'build' / 'lean'}:{ROOT.parent / 'FLOW' / 'build' / 'lean'}"
         dag_path = tdir / "Info.Theory.dag.json"
         infp_path = tdir / "Info.Theory.v2.infp"
         env = dict(os.environ)

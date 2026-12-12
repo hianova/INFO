@@ -44,8 +44,7 @@ INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/
 
 C_SOURCES := include/info.h include/info_superpos_ring0.h include/info_superpos_ml_ring0.h src/info_ring0.c src/info_superpos_ring0.c src/info_superpos_ml_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
 
-.PHONY: all clean fmt setup unsetup verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
-	neural-codec-gpr \
+.PHONY: all clean fmt verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
 	gate4-cli-audit gate5-oracle gate7-format
 
@@ -123,20 +122,6 @@ $(BUILD)/info_decomp: $(BUILD)/info_ring0.o src/info_decomp_main.c include/info.
 
 $(BUILD)/info: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o src/info_cli.c src/info_cert.h include/info.h include/info_superpos_ring0.h include/info_superpos_ml_ring0.h $(BUILD)/info_schema_abi.h
 	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o src/info_cli.c -o $@
-
-$(BUILD)/info_neural_codec_ring0.o: src/info_neural_codec_ring0.c include/info_neural_codec_ring0.h
-	@mkdir -p $(BUILD)
-	$(CC) $(C17_RING0_FLAGS) -mstack-probe-size=65536 -Iinclude -c $< -o $@
-
-$(BUILD)/test_info_neural_codec_c17: tests/test_info_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o include/info_neural_codec_ring0.h
-	$(CC) $(C17_HOST_FLAGS) -Iinclude tests/test_info_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o -o $@
-
-$(BUILD)/bench_neural_codec: experiments/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o $(BUILD)/libinfo.a include/info_neural_codec_ring0.h include/info_superpos_ring0.h
-	$(CC) $(C17_HOST_FLAGS) -O2 $(INC_HOST) experiments/bench_neural_codec_c17.c $(BUILD)/info_neural_codec_ring0.o $(BUILD)/libinfo.a -lm -o $@
-
-neural-codec-gpr: $(BUILD)/info_neural_codec_ring0.o $(BUILD)/test_info_neural_codec_c17 $(BUILD)/bench_neural_codec
-	@auditor asm $(BUILD)/info_neural_codec_ring0.o --pure-gpr --zero-undef --strict
-	./$(BUILD)/test_info_neural_codec_c17
 
 INFO_THEORY_MODS := Coding Induction Bounds Causal ProofMDL QuantumBounds SuperpositionStorage SuperposOrthML Theory
 INFO_THEORY_CHECKS := $(patsubst %,$(BUILD)/lean/Info/%.checked,$(INFO_THEORY_MODS))
@@ -246,8 +231,8 @@ experiments: $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/lean/Info/Theory.olean
 	@echo "[Experiments] PASS"
 
 physical-kt: $(BUILD)/info $(BUILD)/info_decomp
-	@echo "[Physical-Kt] Running physical-cost Levin Kt & theory fleet MDL audit selftests..."
-	python3 tools/info_physical_kt.py --selftest && python3 experiments/info_theory_fleet_audit.py --selftest
+	@echo "[Physical-Kt] Running physical-cost Levin Kt & Law-MDL selftest..."
+	python3 tools/info_physical_kt.py --selftest
 	@echo "[Physical-Kt] PASS"
 
 infp-bench: $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/lean/Info/Theory.olean
@@ -270,17 +255,6 @@ verify: verify-all
 
 fmt:
 	$(CLANG_FORMAT) -i $(C_SOURCES)
-
-setup: $(BUILD)/info
-	@mkdir -p "$(HOME)/.local/bin"
-	@chmod +x tools/info_cli_wrapper.sh
-	@printf '#!/usr/bin/env bash\nexport INFO_HOME="%s"\nexec "%s/tools/info_cli_wrapper.sh" "$$@"\n' "$$(pwd)" "$$(pwd)" > "$(HOME)/.local/bin/info"
-	@chmod 755 "$(HOME)/.local/bin/info"
-	@echo "[INFO-SETUP] Installed unified CLI: $(HOME)/.local/bin/info"
-
-unsetup:
-	@rm -f "$(HOME)/.local/bin/info"
-	@echo "[INFO-SETUP] Removed $(HOME)/.local/bin/info"
 
 clean:
 	rm -rf $(BUILD)

@@ -44,6 +44,7 @@ def _find_elan_tool(name: str) -> Path:
 
 
 ROOT = Path(__file__).resolve().parent.parent
+FLOW_LEAN = ROOT.parent / "FLOW" / "build" / "lean"
 BUILD = ROOT / "build"
 INFO_BIN = BUILD / "info"
 DECOMP_BIN = BUILD / "info_decomp"
@@ -277,7 +278,7 @@ def _replay_one_cert(mode: str, lean_file: Path, mod_name: str) -> Tuple[str, in
         raise AssertionError(f"{lean_file} contains sorry/admit!")
 
     env = dict(os.environ)
-    env["LEAN_PATH"] = f"{BUILD / 'lean'}:{BUILD / 'certs'}"
+    env["LEAN_PATH"] = f"{BUILD / 'lean'}:{FLOW_LEAN}:{BUILD / 'certs'}"
 
     ns_m = re.search(r"^\s*namespace\s+(\S+)", src, re.MULTILINE)
     assert ns_m is not None, f"Missing namespace in {lean_file}"
