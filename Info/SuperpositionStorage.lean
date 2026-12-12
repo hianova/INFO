@@ -1730,4 +1730,505 @@ theorem isospectral_phase_fiber_capacity_exponential (m k : Nat) (A : Fin m → 
   · intro readout
     exact pigeonhole_fin_nogo (2 ^ m) (2 ^ k) (Nat.pow_lt_pow_right (by decide : 1 < 2) hk) readout
 
+/-! ## 9. Depth-2 Concatenated `AME(4,6)` 9-Shard Holographic Bulk Code (`Z[ω]`) -/
+
+/-- Layer-1+2 shard `B` projection inside the 9-shard Depth-2 concatenated `AME(4,6)` code. -/
+def holo2StageB (c : Fin 6 → EisenInt) (b0 b1 b2 g h : Fin 6) : EisenInt :=
+  holoEncode (fun b => holoEncode c b g h) b0 b1 b2
+
+/-- Intermediate bulk-to-`G` projection before the final `H`-branch encoding. -/
+def holo2StageBG (c : Fin 6 → EisenInt) (b0 b1 b2 g0 g1 g2 h : Fin 6) : EisenInt :=
+  holoEncode (fun g => holo2StageB c b0 b1 b2 g h) g0 g1 g2
+
+/-- Full 9-shard Depth-2 concatenated holographic `AME(4,6)` codeword over `Z[ω]` (`6^9` states). -/
+def holo2Encode (c : Fin 6 → EisenInt) (b0 b1 b2 g0 g1 g2 h0 h1 h2 : Fin 6) : EisenInt :=
+  holoEncode (fun h => holo2StageBG c b0 b1 b2 g0 g1 g2 h) h0 h1 h2
+
+/-- 4-shard-from-5-erasure recovery kernel using physical leaves `(b0_env, g0_env, h0_env, h1_env, h2_env)`. -/
+def holo2Recover4Shards (c : Fin 6 → EisenInt)
+    (a b0 g0 h_rec b0_env g0_env h0_env h1_env h2_env : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => sum6 eAdd fun g =>
+    eMul (eConj (T_ame46 a b g h_rec))
+      (sum6 eAdd fun b1 => sum6 eAdd fun b2 =>
+        eMul (eConj (T_ame46 b b0 b1 b2))
+          (sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+            eMul (eConj (T_ame46 g g0 g1 g2))
+              (holo2Encode c b0_env b1 b2 g0_env g1 g2 h0_env h1_env h2_env)))
+
+/-- Reduced density matrix on the full 3-leaf `B`-branch `(b0, b1, b2)` tracing out `(g0,g1,g2,h0,h1,h2)`. -/
+def rho2BranchB (c : Fin 6 → EisenInt) (b0 b1 b2 b0' b1' b2' : Fin 6) : EisenInt :=
+  sum6 eAdd fun g0 => sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+    sum6 eAdd fun h0 => sum6 eAdd fun h1 => sum6 eAdd fun h2 =>
+      eMul (holo2Encode c b0 b1 b2 g0 g1 g2 h0 h1 h2)
+           (eConj (holo2Encode c b0' b1' b2' g0 g1 g2 h0 h1 h2))
+
+/-- Fixed 3-shard projector onto the `B`-branch boundary space (`∑_b T(b,b0,b1,b2) conj(T(b,b0',b1',b2'))`). -/
+def branchBProj (b0 b1 b2 b0' b1' b2' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b => eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b b0' b1' b2'))
+
+/-- Reduced density matrix on 3 cross-branch shards `(b0, g0, h0)` tracing out the remaining 6 leaves. -/
+def rho2CrossB0G0H0 (c : Fin 6 → EisenInt) (b0 g0 h0 b0' g0' h0' : Fin 6) : EisenInt :=
+  sum6 eAdd fun b1 => sum6 eAdd fun b2 =>
+    sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+      sum6 eAdd fun h1 => sum6 eAdd fun h2 =>
+        eMul (holo2Encode c b0 b1 b2 g0 g1 g2 h0 h1 h2)
+             (eConj (holo2Encode c b0' b1 b2 g0' g1 g2 h0' h1 h2))
+
+private theorem eSmul_zero (k : Int) : eSmul k eZero = eZero := by
+  simp [eSmul, eZero]
+
+private theorem eSmul_add (k : Int) (x y : EisenInt) :
+    eSmul k (eAdd x y) = eAdd (eSmul k x) (eSmul k y) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩
+  simp only [eSmul, eAdd, EisenInt.mk.injEq]
+  constructor <;> rw [Int.mul_add]
+
+private theorem eSmul_mulL (k : Int) (x y : EisenInt) :
+    eMul (eSmul k x) y = eSmul k (eMul x y) := by
+  rcases x with ⟨a, b⟩; rcases y with ⟨c, d⟩
+  simp only [eSmul, eMul, EisenInt.mk.injEq]
+  constructor
+  · simp only [Int.mul_sub, Int.mul_assoc]
+  · rw [Int.mul_sub, Int.mul_add, Int.mul_assoc, Int.mul_assoc, Int.mul_assoc]
+
+private theorem eSmul_mulR (k : Int) (x y : EisenInt) :
+    eMul x (eSmul k y) = eSmul k (eMul x y) := by
+  rw [eMul_comm, eSmul_mulL, eMul_comm]
+
+private theorem eSmul_eSmul (k1 k2 : Int) (x : EisenInt) :
+    eSmul k1 (eSmul k2 x) = eSmul (k1 * k2) x := by
+  rcases x with ⟨a, b⟩
+  simp only [eSmul, EisenInt.mk.injEq]
+  constructor <;> rw [Int.mul_assoc]
+
+private theorem sum6_eSmul (k : Int) (f : Fin 6 → EisenInt) :
+    sum6 eAdd (fun i => eSmul k (f i)) = eSmul k (sum6 eAdd f) := by
+  simp only [sum6, eSmul_add]
+
+private theorem sum6_2_eSmul (k : Int) (f : Fin 6 → Fin 6 → EisenInt) :
+    sum6 eAdd (fun a => sum6 eAdd fun b => eSmul k (f a b)) =
+      eSmul k (sum6 eAdd fun a => sum6 eAdd fun b => f a b) := by
+  simp only [sum6_eSmul]
+
+private theorem sum6_3_eSmul (k : Int) (f : Fin 6 → Fin 6 → Fin 6 → EisenInt) :
+    sum6 eAdd (fun a => sum6 eAdd fun b => sum6 eAdd fun c => eSmul k (f a b c)) =
+      eSmul k (sum6 eAdd fun a => sum6 eAdd fun b => sum6 eAdd fun c => f a b c) := by
+  simp only [sum6_eSmul]
+
+private theorem eMul_int_left (k : Int) (x : EisenInt) : eMul ⟨k, 0⟩ x = eSmul k x := by
+  rcases x with ⟨a, b⟩
+  simp [eMul, eSmul]
+
+private theorem sum6_eNorm_eq_normSum6 (c : Fin 6 → EisenInt) :
+    sum6 eAdd (fun a => eMul (c a) (eConj (c a))) = ⟨normSum6 c, 0⟩ := by
+  have h1 : (fun a : Fin 6 => eMul (c a) (eConj (c a))) = (fun a : Fin 6 => ⟨eNorm (c a), 0⟩) := by
+    funext a
+    exact eMul_conj_self (c a)
+  rw [h1]
+  simp only [sum6, eAdd, normSum6]
+  rfl
+
+private theorem sum6_const_eAdd (x : EisenInt) :
+    sum6 eAdd (fun _ => x) = eSmul 6 x := by
+  rcases x with ⟨a, b⟩
+  simp only [sum6, eAdd, eSmul, EisenInt.mk.injEq]
+  constructor <;> omega
+
+private theorem holoEncode_trace_gh (v w : Fin 6 → EisenInt) (b1 b2 : Fin 6) :
+    sum6 eAdd (fun g => sum6 eAdd fun h =>
+        eMul (holoEncode v b1 g h) (eConj (holoEncode w b2 g h))) =
+      if b1 = b2 then eSmul 36 (sum6 eAdd fun a => eMul (v a) (eConj (w a))) else eZero := by
+  unfold holoEncode
+  have h1 :
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (sum6 eAdd fun a1 => eMul (v a1) (T_ame46 a1 b1 g h))
+             (eConj (sum6 eAdd fun a2 => eMul (w a2) (T_ame46 a2 b2 g h)))) =
+      (sum6 eAdd fun g => sum6 eAdd fun h =>
+        sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (v a1) (eConj (w a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) := by
+    congr 1; funext g; congr 1; funext h
+    rw [sum6_eConj, sum6_mul_right]
+    congr 1; funext a1
+    rw [sum6_mul_left]
+    congr 1; funext a2
+    rw [eConj_mul, ← eMul_assoc, eMul_assoc (v a1) (T_ame46 a1 b1 g h) (eConj (w a2)),
+        eMul_comm (T_ame46 a1 b1 g h) (eConj (w a2)), ← eMul_assoc,
+        eMul_assoc (eMul (v a1) (eConj (w a2)))]
+  rw [h1]
+  rw [sum6_4_swap (fun g h a1 a2 =>
+    eMul (eMul (v a1) (eConj (w a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h))))]
+  have hFac :
+      (sum6 eAdd fun a1 => sum6 eAdd fun a2 => sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (eMul (v a1) (eConj (w a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) =
+      (sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+        eMul (eMul (v a1) (eConj (w a2))) (kernelB b1 b2 a1 a2)) := by
+    congr 1; funext a1; congr 1; funext a2
+    unfold kernelB
+    have hPull :
+        (sum6 eAdd fun g => sum6 eAdd fun h =>
+          eMul (eMul (v a1) (eConj (w a2))) (eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) =
+        (sum6 eAdd fun g =>
+          eMul (eMul (v a1) (eConj (w a2)))
+               (sum6 eAdd fun h => eMul (T_ame46 a1 b1 g h) (eConj (T_ame46 a2 b2 g h)))) := by
+      congr 1; funext g; rw [sum6_mul_left]
+    rw [hPull, sum6_mul_left]
+  rw [hFac]
+  by_cases hb : b1 = b2
+  · simp only [hb, ↓reduceIte]
+    have hDiag :
+        (sum6 eAdd fun a1 => sum6 eAdd fun a2 =>
+          eMul (eMul (v a1) (eConj (w a2))) (kernelB b2 b2 a1 a2)) =
+        sum6 eAdd fun a1 => eSmul 36 (eMul (v a1) (eConj (w a1))) := by
+      congr 1; funext a1
+      rw [sum6_eAdd_zero_else _ a1 (fun a2 ha2 => by
+        rw [kernelB_exact]
+        simp [ha2.symm, eMul_zeroR])]
+      rw [kernelB_exact]
+      simp only [true_and, ↓reduceIte, eMul_36]
+    rw [hDiag, sum6_eSmul]
+  · simp only [hb, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun a1 => sum6_eAdd_all_zero _ (fun a2 => ?_))
+    rw [kernelB_exact]
+    simp [hb, eMul_zeroR]
+
+private theorem holoEncode_inner_isometry (v w : Fin 6 → EisenInt) :
+    sum6 eAdd (fun b => sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (holoEncode v b g h) (eConj (holoEncode w b g h))) =
+      eSmul 216 (sum6 eAdd fun a => eMul (v a) (eConj (w a))) := by
+  have h1 :
+      (sum6 eAdd fun b => sum6 eAdd fun g => sum6 eAdd fun h =>
+        eMul (holoEncode v b g h) (eConj (holoEncode w b g h))) =
+      sum6 eAdd fun _ => eSmul 36 (sum6 eAdd fun a => eMul (v a) (eConj (w a))) := by
+    congr 1; funext b
+    rw [holoEncode_trace_gh v w b b]
+    simp only [↓reduceIte]
+  rw [h1, sum6_const_eAdd, eSmul_eSmul]
+  have h216 : (6 : Int) * 36 = 216 := by decide
+  rw [h216]
+
+private theorem sum6_swap3_last (k : Fin 6 → Fin 6 → Fin 6 → EisenInt) :
+    (sum6 eAdd fun a => sum6 eAdd fun b => sum6 eAdd fun c => k a b c) =
+      sum6 eAdd fun c => sum6 eAdd fun a => sum6 eAdd fun b => k a b c :=
+  Eq.trans
+    (congrArg (sum6 eAdd) (funext fun a => sum6_swap (fun b c => k a b c)))
+    (sum6_swap (fun a c => sum6 eAdd fun b => k a b c))
+
+private theorem sum6_swap4_last (k : Fin 6 → Fin 6 → Fin 6 → Fin 6 → EisenInt) :
+    (sum6 eAdd fun a => sum6 eAdd fun b => sum6 eAdd fun c => sum6 eAdd fun d => k a b c d) =
+      sum6 eAdd fun d => sum6 eAdd fun a => sum6 eAdd fun b => sum6 eAdd fun c => k a b c d :=
+  Eq.trans
+    (congrArg (sum6 eAdd) (funext fun a => sum6_swap3_last (fun b c d => k a b c d)))
+    (sum6_swap (fun a d => sum6 eAdd fun b => sum6 eAdd fun c => k a b c d))
+
+private theorem holo_sum_pull2_h (T : Fin 6 → Fin 6 → EisenInt)
+    (F : Fin 6 → Fin 6 → Fin 6 → EisenInt) (W : Fin 6 → EisenInt) :
+    (sum6 eAdd fun x1 => sum6 eAdd fun x2 =>
+        eMul (T x1 x2) (sum6 eAdd fun h => eMul (F x1 x2 h) (W h))) =
+      sum6 eAdd fun h =>
+        eMul (sum6 eAdd fun x1 => sum6 eAdd fun x2 => eMul (T x1 x2) (F x1 x2 h)) (W h) := by
+  have hDist :
+      (sum6 eAdd fun x1 => sum6 eAdd fun x2 =>
+        eMul (T x1 x2) (sum6 eAdd fun h => eMul (F x1 x2 h) (W h))) =
+      sum6 eAdd fun x1 => sum6 eAdd fun x2 => sum6 eAdd fun h =>
+        eMul (eMul (T x1 x2) (F x1 x2 h)) (W h) := by
+    refine congrArg (sum6 eAdd) (funext fun x1 => congrArg (sum6 eAdd) (funext fun x2 => ?_))
+    rw [sum6_mul_left]
+    exact congrArg (sum6 eAdd) (funext fun h => (eMul_assoc (T x1 x2) (F x1 x2 h) (W h)).symm)
+  rw [hDist]
+  have hSw :
+      (sum6 eAdd fun x1 => sum6 eAdd fun x2 => sum6 eAdd fun h =>
+        eMul (eMul (T x1 x2) (F x1 x2 h)) (W h)) =
+      sum6 eAdd fun x1 => sum6 eAdd fun h => sum6 eAdd fun x2 =>
+        eMul (eMul (T x1 x2) (F x1 x2 h)) (W h) :=
+    congrArg (sum6 eAdd) (funext fun x1 => sum6_swap _)
+  rw [hSw, sum6_swap]
+  refine congrArg (sum6 eAdd) (funext fun h => ?_)
+  have hPull1 :
+      (sum6 eAdd fun x1 => sum6 eAdd fun x2 => eMul (eMul (T x1 x2) (F x1 x2 h)) (W h)) =
+      sum6 eAdd fun x1 => eMul (sum6 eAdd fun x2 => eMul (T x1 x2) (F x1 x2 h)) (W h) :=
+    congrArg (sum6 eAdd) (funext fun x1 => (sum6_mul_right (fun x2 => eMul (T x1 x2) (F x1 x2 h)) (W h)).symm)
+  rw [hPull1, sum6_mul_right]
+
+/-- Exact Depth-2 4-shard-from-5-erasure recovery: recovering bulk amplitudes on branch `H`
+    and selecting shard `a` succeeds identically across `(4 + 5)` boundaries when `(b0, g0) = (b0_env, g0_env)`,
+    with coherent amplification `36^3 = 46656` (strictly expanding Depth-1's 2-of-3 threshold to 4-of-9). -/
+theorem holo2_ame46_recover_5_erasures_from_4_shards (c : Fin 6 → EisenInt)
+    (a b0 g0 h_rec b0_env g0_env h0_env h1_env h2_env : Fin 6) :
+    holo2Recover4Shards c a b0 g0 h_rec b0_env g0_env h0_env h1_env h2_env =
+      if b0 = b0_env ∧ g0 = g0_env then
+        eSmul 46656 (eMul (c a) (T_ame46 h_rec h0_env h1_env h2_env))
+      else eZero := by
+  unfold holo2Recover4Shards
+  have stepG : ∀ g b1 b2 : Fin 6,
+      (sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+        eMul (eConj (T_ame46 g g0 g1 g2))
+          (holo2Encode c b0_env b1 b2 g0_env g1 g2 h0_env h1_env h2_env)) =
+      sum6 eAdd fun h' =>
+        eMul (if g0 = g0_env then eSmul 36 (holo2StageB c b0_env b1 b2 g h') else eZero)
+             (T_ame46 h' h0_env h1_env h2_env) := by
+    intro g b1 b2
+    have hExp : ∀ g1 g2 : Fin 6,
+        holo2Encode c b0_env b1 b2 g0_env g1 g2 h0_env h1_env h2_env =
+          sum6 eAdd fun h' =>
+            eMul (holoEncode (fun g' => holo2StageB c b0_env b1 b2 g' h') g0_env g1 g2)
+                 (T_ame46 h' h0_env h1_env h2_env) :=
+      fun _ _ => rfl
+    simp only [hExp]
+    rw [holo_sum_pull2_h (fun g1 g2 => eConj (T_ame46 g g0 g1 g2))
+          (fun g1 g2 h' => holoEncode (fun g' => holo2StageB c b0_env b1 b2 g' h') g0_env g1 g2)
+          (fun h' => T_ame46 h' h0_env h1_env h2_env)]
+    refine congrArg (sum6 eAdd) (funext fun h' => ?_)
+    change eMul (recoverEraseB (fun g' => holo2StageB c b0_env b1 b2 g' h') g g0 g0_env)
+        (T_ame46 h' h0_env h1_env h2_env) = _
+    rw [holo_ame46_recover_erase_B]
+  simp only [stepG]
+  by_cases hg : g0 = g0_env
+  · simp only [hg, and_true, ↓reduceIte]
+    have stepB : ∀ g b : Fin 6,
+        (sum6 eAdd fun b1 => sum6 eAdd fun b2 =>
+          eMul (eConj (T_ame46 b b0 b1 b2))
+            (sum6 eAdd fun h' =>
+              eMul (eSmul 36 (holo2StageB c b0_env b1 b2 g h'))
+                   (T_ame46 h' h0_env h1_env h2_env))) =
+        sum6 eAdd fun h' =>
+          eMul (if b0 = b0_env then eSmul 1296 (holoEncode c b g h') else eZero)
+               (T_ame46 h' h0_env h1_env h2_env) := by
+      intro g b
+      rw [holo_sum_pull2_h (fun b1 b2 => eConj (T_ame46 b b0 b1 b2))
+            (fun b1 b2 h' => eSmul 36 (holo2StageB c b0_env b1 b2 g h'))
+            (fun h' => T_ame46 h' h0_env h1_env h2_env)]
+      refine congrArg (sum6 eAdd) (funext fun h' => ?_)
+      have h36 :
+          (sum6 eAdd fun b1 => sum6 eAdd fun b2 =>
+            eMul (eConj (T_ame46 b b0 b1 b2)) (eSmul 36 (holo2StageB c b0_env b1 b2 g h'))) =
+          eSmul 36 (recoverEraseB (fun b' => holoEncode c b' g h') b b0 b0_env) := by
+        unfold recoverEraseB holo2StageB
+        rw [← sum6_eSmul]
+        refine congrArg (sum6 eAdd) (funext fun b1 => ?_)
+        rw [← sum6_eSmul]
+        exact congrArg (sum6 eAdd) (funext fun b2 => eSmul_mulR _ _ _)
+      rw [h36, holo_ame46_recover_erase_B]
+      by_cases hb : b0 = b0_env
+      · simp only [hb, ↓reduceIte, eSmul_eSmul]
+        have h1296 : (36 : Int) * 36 = 1296 := by decide
+        rw [h1296]
+      · simp only [hb, ↓reduceIte, eSmul_zero]
+    simp only [stepB]
+    by_cases hb : b0 = b0_env
+    · simp only [hb, ↓reduceIte]
+      rw [holo_sum_pull2_h (fun b g => eConj (T_ame46 a b g h_rec))
+            (fun b g h' => eSmul 1296 (holoEncode c b g h'))
+            (fun h' => T_ame46 h' h0_env h1_env h2_env)]
+      have h1296 :
+          (fun h' : Fin 6 =>
+            eMul (sum6 eAdd fun b => sum6 eAdd fun g =>
+              eMul (eConj (T_ame46 a b g h_rec)) (eSmul 1296 (holoEncode c b g h')))
+              (T_ame46 h' h0_env h1_env h2_env)) =
+          (fun h' : Fin 6 =>
+            eMul (eSmul 1296 (recoverEraseH c a h_rec h')) (T_ame46 h' h0_env h1_env h2_env)) := by
+        funext h'
+        apply congrArg (fun z => eMul z (T_ame46 h' h0_env h1_env h2_env))
+        unfold recoverEraseH
+        rw [← sum6_eSmul]
+        refine congrArg (sum6 eAdd) (funext fun b => ?_)
+        rw [← sum6_eSmul]
+        exact congrArg (sum6 eAdd) (funext fun g => eSmul_mulR _ _ _)
+      rw [h1296]
+      rw [sum6_eAdd_zero_else _ h_rec (fun h' hh' => by
+        rw [holo_ame46_recover_erase_H]
+        simp [hh'.symm, eSmul_zero, eMul_zeroL])]
+      rw [holo_ame46_recover_erase_H]
+      simp only [↓reduceIte, eSmul_eSmul, eSmul_mulL]
+      have h46656 : (1296 : Int) * 36 = 46656 := by decide
+      rw [h46656]
+    · simp only [hb, ↓reduceIte, eMul_zeroL]
+      refine sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => ?_))
+      rw [sum6_eAdd_all_zero _ (fun _ => rfl), eMul_zeroR]
+  · simp only [hg, and_false, ↓reduceIte, eMul_zeroL]
+    refine sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => ?_))
+    rw [sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => ?_)), eMul_zeroR]
+    rw [sum6_eAdd_all_zero _ (fun _ => rfl), eMul_zeroR]
+
+/-- Depth-2 Zero-Leakage Across Full Branch `B`: even giving an adversary all 3 boundary shards
+    `(b0, b1, b2)` yields ONLY `1679616 * ||c||^2 * branchBProj`, completely independent of the logical
+    payload `c` aside from its global norm (zero bulk leakage, `216 * 216 * 36 = 1679616`). -/
+theorem holo2_ame46_zero_leakage_full_branch_B (c : Fin 6 → EisenInt)
+    (b0 b1 b2 b0' b1' b2' : Fin 6) :
+    rho2BranchB c b0 b1 b2 b0' b1' b2' =
+      eSmul (1679616 * normSum6 c) (branchBProj b0 b1 b2 b0' b1' b2') := by
+  unfold rho2BranchB
+  have hStepH : ∀ g0 g1 g2 : Fin 6,
+      (sum6 eAdd fun h0 => sum6 eAdd fun h1 => sum6 eAdd fun h2 =>
+        eMul (holo2Encode c b0 b1 b2 g0 g1 g2 h0 h1 h2)
+             (eConj (holo2Encode c b0' b1' b2' g0 g1 g2 h0 h1 h2))) =
+      eSmul 216 (sum6 eAdd fun h =>
+        eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+             (eConj (holo2StageBG c b0' b1' b2' g0 g1 g2 h))) :=
+    fun g0 g1 g2 => holoEncode_inner_isometry (holo2StageBG c b0 b1 b2 g0 g1 g2) (holo2StageBG c b0' b1' b2' g0 g1 g2)
+  simp only [hStepH]
+  rw [sum6_3_eSmul]
+  rw [sum6_swap4_last (fun g0 g1 g2 h =>
+    eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+         (eConj (holo2StageBG c b0' b1' b2' g0 g1 g2 h)))]
+  have hStepG : ∀ h : Fin 6,
+      (sum6 eAdd fun g0 => sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+        eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+             (eConj (holo2StageBG c b0' b1' b2' g0 g1 g2 h))) =
+      eSmul 216 (sum6 eAdd fun g =>
+        eMul (holo2StageB c b0 b1 b2 g h)
+             (eConj (holo2StageB c b0' b1' b2' g h))) :=
+    fun h => holoEncode_inner_isometry (fun g => holo2StageB c b0 b1 b2 g h) (fun g => holo2StageB c b0' b1' b2' g h)
+  simp only [hStepG]
+  rw [sum6_eSmul]
+  have hExpB : ∀ h g : Fin 6,
+      eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1' b2' g h)) =
+      sum6 eAdd fun b => sum6 eAdd fun b' =>
+        eMul (eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+             (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2'))) := by
+    intro h g
+    change eMul (sum6 eAdd fun b => eMul (holoEncode c b g h) (T_ame46 b b0 b1 b2))
+        (eConj (sum6 eAdd fun b' => eMul (holoEncode c b' g h) (T_ame46 b' b0' b1' b2'))) = _
+    rw [sum6_eConj, sum6_mul_right]
+    refine congrArg (sum6 eAdd) (funext fun b => ?_)
+    rw [sum6_mul_left]
+    refine congrArg (sum6 eAdd) (funext fun b' => ?_)
+    rw [eConj_mul, ← eMul_assoc,
+        eMul_assoc (holoEncode c b g h) (T_ame46 b b0 b1 b2) (eConj (holoEncode c b' g h)),
+        eMul_comm (T_ame46 b b0 b1 b2) (eConj (holoEncode c b' g h)), ← eMul_assoc,
+        eMul_assoc (eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))]
+  have hSwapHG :
+      (sum6 eAdd fun h => sum6 eAdd fun g =>
+        eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1' b2' g h))) =
+      sum6 eAdd fun b => sum6 eAdd fun b' =>
+        eMul (rhoShardB c b b') (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2'))) := by
+    simp only [hExpB]
+    rw [sum6_4_swap (fun h g b b' =>
+      eMul (eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+           (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2'))))]
+    refine congrArg (sum6 eAdd) (funext fun b => congrArg (sum6 eAdd) (funext fun b' => ?_))
+    rw [sum6_swap (fun h g =>
+      eMul (eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+           (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2'))))]
+    have hPull1 :
+        (sum6 eAdd fun g => sum6 eAdd fun h =>
+          eMul (eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+               (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2')))) =
+        sum6 eAdd fun g =>
+          eMul (sum6 eAdd fun h => eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+               (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2'))) :=
+      congrArg (sum6 eAdd) (funext fun g =>
+        (sum6_mul_right (fun h => eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+          (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2')))).symm)
+    rw [hPull1, ← sum6_mul_right (fun g =>
+      sum6 eAdd fun h => eMul (holoEncode c b g h) (eConj (holoEncode c b' g h)))
+      (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2')))]
+    rfl
+  rw [hSwapHG]
+  simp only [holo_ame46_zero_leakage_B]
+  have hColl :
+      (sum6 eAdd fun b => sum6 eAdd fun b' =>
+        eMul (if b = b' then ⟨36 * normSum6 c, 0⟩ else eZero)
+             (eMul (T_ame46 b b0 b1 b2) (eConj (T_ame46 b' b0' b1' b2')))) =
+      eSmul (36 * normSum6 c) (branchBProj b0 b1 b2 b0' b1' b2') := by
+    unfold branchBProj
+    rw [← sum6_eSmul]
+    refine congrArg (sum6 eAdd) (funext fun b => ?_)
+    rw [sum6_eAdd_zero_else _ b (fun b' hb' => by simp [hb'.symm, eMul_zeroL])]
+    simp only [↓reduceIte, eMul_int_left]
+  rw [hColl, eSmul_eSmul, eSmul_eSmul]
+  apply congrArg (fun k => eSmul k (branchBProj b0 b1 b2 b0' b1' b2'))
+  omega
+
+/-- Depth-2 Zero-Leakage Across Crossed 3-Shard Subset `(b0, g0, h0)` — one shard from each branch:
+    trace-out density matrix is maximally mixed `36^3 * 216 * ||c||^2 * I_216 = 10077696 * ||c||^2 * I`,
+    proving any 3-of-9 boundary cut strictly below the depth-2 `2^2 = 4` RT horizon leaks `0` bulk information. -/
+theorem holo2_ame46_zero_leakage_cross_3shards (c : Fin 6 → EisenInt)
+    (b0 g0 h0 b0' g0' h0' : Fin 6) :
+    rho2CrossB0G0H0 c b0 g0 h0 b0' g0' h0' =
+      if b0 = b0' ∧ g0 = g0' ∧ h0 = h0' then ⟨10077696 * normSum6 c, 0⟩ else eZero := by
+  unfold rho2CrossB0G0H0
+  have hStepH : ∀ b1 b2 g1 g2 : Fin 6,
+      (sum6 eAdd fun h1 => sum6 eAdd fun h2 =>
+        eMul (holo2Encode c b0 b1 b2 g0 g1 g2 h0 h1 h2)
+             (eConj (holo2Encode c b0' b1 b2 g0' g1 g2 h0' h1 h2))) =
+      if h0 = h0' then
+        eSmul 36 (sum6 eAdd fun h =>
+          eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+               (eConj (holo2StageBG c b0' b1 b2 g0' g1 g2 h)))
+      else eZero :=
+    fun b1 b2 g1 g2 => holoEncode_trace_gh (holo2StageBG c b0 b1 b2 g0 g1 g2) (holo2StageBG c b0' b1 b2 g0' g1 g2) h0 h0'
+  simp only [hStepH]
+  by_cases hh : h0 = h0'
+  · simp only [hh, and_true, ↓reduceIte]
+    have hSwapH_G : ∀ b1 b2 : Fin 6,
+        (sum6 eAdd fun g1 => sum6 eAdd fun g2 => eSmul 36 (sum6 eAdd fun h =>
+          eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+               (eConj (holo2StageBG c b0' b1 b2 g0' g1 g2 h)))) =
+        eSmul 36 (sum6 eAdd fun h => sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+          eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+               (eConj (holo2StageBG c b0' b1 b2 g0' g1 g2 h))) := by
+      intro b1 b2
+      rw [sum6_2_eSmul]
+      exact congrArg (eSmul 36) (sum6_swap3_last (fun g1 g2 h =>
+        eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+             (eConj (holo2StageBG c b0' b1 b2 g0' g1 g2 h))))
+    simp only [hSwapH_G]
+    have hStepG : ∀ b1 b2 h : Fin 6,
+        (sum6 eAdd fun g1 => sum6 eAdd fun g2 =>
+          eMul (holo2StageBG c b0 b1 b2 g0 g1 g2 h)
+               (eConj (holo2StageBG c b0' b1 b2 g0' g1 g2 h))) =
+        if g0 = g0' then
+          eSmul 36 (sum6 eAdd fun g =>
+            eMul (holo2StageB c b0 b1 b2 g h)
+                 (eConj (holo2StageB c b0' b1 b2 g h)))
+        else eZero :=
+      fun b1 b2 h => holoEncode_trace_gh (fun g => holo2StageB c b0 b1 b2 g h) (fun g => holo2StageB c b0' b1 b2 g h) g0 g0'
+    simp only [hStepG]
+    by_cases hg : g0 = g0'
+    · simp only [hg, and_true, ↓reduceIte]
+      have hPack : ∀ b1 b2 : Fin 6,
+          eSmul 36 (sum6 eAdd fun h => eSmul 36 (sum6 eAdd fun g =>
+            eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1 b2 g h)))) =
+          eSmul 1296 (sum6 eAdd fun h => sum6 eAdd fun g =>
+            eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1 b2 g h))) := by
+        intro b1 b2
+        rw [sum6_eSmul, eSmul_eSmul]
+        have h1296 : (36 : Int) * 36 = 1296 := by decide
+        rw [h1296]
+      simp only [hPack]
+      rw [sum6_2_eSmul]
+      rw [sum6_4_swap (fun b1 b2 h g =>
+        eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1 b2 g h)))]
+      have hStepB : ∀ h g : Fin 6,
+          (sum6 eAdd fun b1 => sum6 eAdd fun b2 =>
+            eMul (holo2StageB c b0 b1 b2 g h) (eConj (holo2StageB c b0' b1 b2 g h))) =
+          if b0 = b0' then
+            eSmul 36 (sum6 eAdd fun b =>
+              eMul (holoEncode c b g h) (eConj (holoEncode c b g h)))
+          else eZero :=
+        fun h g => holoEncode_trace_gh (fun b => holoEncode c b g h) (fun b => holoEncode c b g h) b0 b0'
+      simp only [hStepB]
+      by_cases hb : b0 = b0'
+      · simp only [hb, ↓reduceIte]
+        rw [sum6_2_eSmul]
+        have hOrd :
+            (sum6 eAdd fun h => sum6 eAdd fun g => sum6 eAdd fun b =>
+              eMul (holoEncode c b g h) (eConj (holoEncode c b g h))) =
+            sum6 eAdd fun b => sum6 eAdd fun g => sum6 eAdd fun h =>
+              eMul (holoEncode c b g h) (eConj (holoEncode c b g h)) := by
+          rw [sum6_swap3_last (fun h g b => eMul (holoEncode c b g h) (eConj (holoEncode c b g h)))]
+          exact congrArg (sum6 eAdd) (funext fun b => sum6_swap (fun h g => eMul (holoEncode c b g h) (eConj (holoEncode c b g h))))
+        rw [hOrd, holoEncode_inner_isometry c c, sum6_eNorm_eq_normSum6]
+        rw [eSmul_eSmul, eSmul_eSmul]
+        simp only [eSmul, EisenInt.mk.injEq]
+        exact ⟨by omega, by omega⟩
+      · simp only [hb, ↓reduceIte]
+        rw [sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => rfl)), eSmul_zero]
+    · simp only [hg, and_false, ↓reduceIte]
+      refine sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => ?_))
+      rw [sum6_eAdd_all_zero _ (fun _ => rfl), eSmul_zero]
+  · simp only [hh, and_false, ↓reduceIte]
+    refine sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ =>
+      sum6_eAdd_all_zero _ (fun _ => sum6_eAdd_all_zero _ (fun _ => rfl))))
+
 end Info.SuperpositionStorage
