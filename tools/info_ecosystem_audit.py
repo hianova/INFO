@@ -18,6 +18,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import zlib
 from collections import defaultdict
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -839,6 +840,39 @@ def render_markdown_report(
     return "\n".join(lines)
 
 
+def compute_global_mdl_summary(files: Sequence[Dict[str, object]]) -> Dict[str, object]:
+    """Compute ecosystem-wide LOC, raw/zlib-9 size, and Lean theorem density across logic files."""
+    logic_files = [f for f in files if f.get("role") == "logic"]
+    total_loc = 0
+    total_raw_bytes = 0
+    total_zlib9_bytes = 0
+    total_lean_theorems = 0
+    for f in logic_files:
+        p = Path(f["path"])  # type: ignore[arg-type]
+        raw = p.read_bytes()
+        text = raw.decode("utf-8", errors="ignore")
+        total_loc += len(text.splitlines())
+        total_raw_bytes += len(raw)
+        total_zlib9_bytes += len(zlib.compress(raw, 9))
+        if f.get("lang") == "lean":
+            code = re.sub(r"/-[\s\S]*?-/", "", text)
+            code = re.sub(r"--.*", "", code)
+            total_lean_theorems += len(
+                re.findall(r"^\s*(?:private\s+|protected\s+)?theorem\b", code, re.M)
+            )
+    bytes_per_thm = (
+        total_zlib9_bytes / float(total_lean_theorems) if total_lean_theorems > 0 else 0.0
+    )
+    return {
+        "total_logic_files": len(logic_files),
+        "total_logic_loc": total_loc,
+        "total_raw_bytes": total_raw_bytes,
+        "total_zlib9_bytes": total_zlib9_bytes,
+        "total_lean_theorems": total_lean_theorems,
+        "compressed_bytes_per_lean_theorem": round(bytes_per_thm, 2),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="INFO Structural MDL Ecosystem Auditor")
     parser.add_argument("--roots", nargs="+", type=Path, required=True)
@@ -874,6 +908,17 @@ def main() -> int:
     filt_pairs = [r for r in pair_rows if not bool(r.get("is_logic", True))]
     logic_funcs = [f for f in func_rows if bool(f.get("is_logic", True))]
     filt_funcs = [f for f in func_rows if not bool(f.get("is_logic", True))]
+    global_summary = compute_global_mdl_summary(files)
+
+    print("\n  --- Global Ecosystem Compression / MDL Summary ---")
+    print(f"    Total Logic Files              : {global_summary['total_logic_files']}")
+    print(f"    Total Logic LOC                : {global_summary['total_logic_loc']}")
+    print(f"    Total Raw Bytes                : {global_summary['total_raw_bytes']}")
+    print(f"    Total zlib-9 Compressed Bytes  : {global_summary['total_zlib9_bytes']}")
+    print(f"    Total Lean Theorems            : {global_summary['total_lean_theorems']}")
+    print(
+        f"    Compressed Bytes / Lean Thm    : {global_summary['compressed_bytes_per_lean_theorem']:.2f}"
+    )
 
     print("\n  --- Top Level-3 Joint MDL FLOW PR Candidates (Logic Only) ---")
     if logic_clusters:
@@ -929,6 +974,7 @@ def main() -> int:
                     "repos": repos,
                     "files_indexed": len(files),
                     "file_roles": dict(role_counts),
+                    "global_mdl_summary": global_summary,
                     "files": [
                         {
                             "label": f["label"],

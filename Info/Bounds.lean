@@ -7,8 +7,12 @@
     3. Zero-FP-Trust Integer Linear Programming Weak Duality & Delsarte Dual Soundness.
 -/
 import Info.Coding
+import Flow.FiniteSum
 
 namespace Info.Bounds
+
+open Flow.FiniteSum
+export Flow.FiniteSum (sumFin sumFin_nonneg sumFin_add sumFin_swap sumFin_mul_left sumFin_mul_right lp_weak_duality_int)
 
 /-! ## Section 1: Discrete Data Processing Inequality (L1 Contraction) -/
 
@@ -138,102 +142,6 @@ theorem golay_23_12_perfect_packing :
 
 /-! ## Section 3: Zero-FP-Trust Integer LP Weak Duality & Delsarte Dual Soundness -/
 
-def sumFin : (n : Nat) → (Fin n → Int) → Int
-  | 0, _     => 0
-  | n + 1, f => sumFin n (fun i => f i.castSucc) + f ⟨n, Nat.lt_succ_self n⟩
-
-theorem sumFin_nonneg : ∀ (n : Nat) (f : Fin n → Int),
-    (∀ i, 0 ≤ f i) → 0 ≤ sumFin n f
-  | 0, _, _ => Int.le_refl 0
-  | n + 1, f, hf => by
-      have h1 := sumFin_nonneg n (fun i => f i.castSucc) (fun i => hf i.castSucc)
-      have h2 := hf ⟨n, Nat.lt_succ_self n⟩
-      dsimp [sumFin]
-      omega
-
-theorem sumFin_mono : ∀ (n : Nat) (f g : Fin n → Int),
-    (∀ i, f i ≤ g i) → sumFin n f ≤ sumFin n g
-  | 0, _, _, _ => Int.le_refl 0
-  | n + 1, f, g, hfg => by
-      have h1 := sumFin_mono n (fun i => f i.castSucc) (fun i => g i.castSucc) (fun i => hfg i.castSucc)
-      have h2 := hfg ⟨n, Nat.lt_succ_self n⟩
-      dsimp [sumFin]
-      omega
-
-theorem sumFin_mul_right : ∀ (n : Nat) (f : Fin n → Int) (c : Int),
-    sumFin n (fun i => f i * c) = sumFin n f * c
-  | 0, _, c => by simp [sumFin]
-  | n + 1, f, c => by
-      dsimp [sumFin]
-      rw [sumFin_mul_right n (fun i => f i.castSucc) c, Int.add_mul]
-
-theorem sumFin_mul_left : ∀ (n : Nat) (c : Int) (f : Fin n → Int),
-    sumFin n (fun i => c * f i) = c * sumFin n f
-  | 0, c, _ => by simp [sumFin]
-  | n + 1, c, f => by
-      dsimp [sumFin]
-      rw [sumFin_mul_left n c (fun i => f i.castSucc), Int.mul_add]
-
-theorem sumFin_add : ∀ (n : Nat) (f g : Fin n → Int),
-    sumFin n (fun i => f i + g i) = sumFin n f + sumFin n g
-  | 0, _, _ => by simp [sumFin]
-  | n + 1, f, g => by
-      dsimp [sumFin]
-      rw [sumFin_add n (fun i => f i.castSucc) (fun i => g i.castSucc)]
-      omega
-
-theorem sumFin_swap : ∀ (m n : Nat) (h : Fin m → Fin n → Int),
-    sumFin m (fun i => sumFin n (fun j => h i j)) =
-      sumFin n (fun j => sumFin m (fun i => h i j))
-  | 0, n, h => by
-      dsimp [sumFin]
-      clear h
-      induction n with
-      | zero => rfl
-      | succ n ih =>
-          change (0 : Int) = sumFin n (fun _ => (0 : Int)) + 0
-          rw [← ih]
-          rfl
-  | m + 1, n, h => by
-      dsimp [sumFin]
-      rw [sumFin_swap m n (fun i j => h i.castSucc j)]
-      rw [← sumFin_add]
-
-theorem lp_weak_duality_int (m n : Nat)
-    (A : Fin m → Fin n → Int)
-    (b : Fin m → Int)
-    (c : Fin n → Int)
-    (x : Fin n → Int)
-    (y : Fin m → Int)
-    (hxNonneg : ∀ j, 0 ≤ x j)
-    (hyNonneg : ∀ i, 0 ≤ y i)
-    (hPrimal : ∀ i, sumFin n (fun j => A i j * x j) ≤ b i)
-    (hDual : ∀ j, c j ≤ sumFin m (fun i => y i * A i j)) :
-    sumFin n (fun j => c j * x j) ≤ sumFin m (fun i => y i * b i) := by
-  have hStep1 : sumFin n (fun j => c j * x j) ≤
-      sumFin n (fun j => sumFin m (fun i => y i * A i j) * x j) := by
-    apply sumFin_mono
-    intro j
-    exact Int.mul_le_mul_of_nonneg_right (hDual j) (hxNonneg j)
-  have hStep2Eq : sumFin n (fun j => sumFin m (fun i => y i * A i j) * x j) =
-      sumFin m (fun i => y i * sumFin n (fun j => A i j * x j)) := by
-    calc
-      sumFin n (fun j => sumFin m (fun i => y i * A i j) * x j)
-          = sumFin n (fun j => sumFin m (fun i => (y i * A i j) * x j)) := by
-              congr 1; funext j; exact (sumFin_mul_right m (fun i => y i * A i j) (x j)).symm
-      _ = sumFin m (fun i => sumFin n (fun j => (y i * A i j) * x j)) :=
-          sumFin_swap n m (fun j i => (y i * A i j) * x j)
-      _ = sumFin m (fun i => sumFin n (fun j => y i * (A i j * x j))) := by
-          congr 1; funext i; congr 1; funext j; exact Int.mul_assoc (y i) (A i j) (x j)
-      _ = sumFin m (fun i => y i * sumFin n (fun j => A i j * x j)) := by
-          congr 1; funext i; exact sumFin_mul_left n (y i) (fun j => A i j * x j)
-  have hStep3 : sumFin m (fun i => y i * sumFin n (fun j => A i j * x j)) ≤
-      sumFin m (fun i => y i * b i) := by
-    apply sumFin_mono
-    intro i
-    exact Int.mul_le_mul_of_nonneg_left (hPrimal i) (hyNonneg i)
-  omega
-
 private theorem sumFin_head_of_tail_nonpos (n : Nat) (hn : 0 < n) (f : Fin n → Int)
     (hTail : ∀ j : Fin n, j.val ≠ 0 → f j ≤ 0) :
     ∀ m : Nat, 1 ≤ m → (hm : m ≤ n) →
@@ -244,15 +152,19 @@ private theorem sumFin_head_of_tail_nonpos (n : Nat) (hn : 0 < n) (f : Fin n →
   | succ m' ih =>
       cases m' with
       | zero =>
-          simp [sumFin]
+          rw [Flow.FiniteSum.sumFin_succ, Flow.FiniteSum.sumFin_zero_eq, Int.zero_add]
+          exact Int.le_refl _
       | succ m'' =>
           have hPrev := ih (Nat.succ_pos m'') (Nat.le_of_succ_le hmn)
           have hLast : f ⟨m'' + 1, hmn⟩ ≤ 0 := hTail ⟨m'' + 1, hmn⟩ (Nat.succ_ne_zero m'')
-          have hStep : sumFin (m'' + 2) (fun i => f ⟨i.val, Nat.lt_of_lt_of_le i.isLt hmn⟩) =
-              sumFin (m'' + 1) (fun i => f ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_of_succ_le hmn)⟩) +
-                f ⟨m'' + 1, hmn⟩ := rfl
-          rw [hStep]
-          exact Int.le_trans (Int.add_le_add hPrev hLast) (Int.le_of_eq (Int.add_zero _))
+          rw [Flow.FiniteSum.sumFin_succ]
+          have hEq : sumFin (m'' + 1) (fun i : Fin (m'' + 1) =>
+              f ⟨i.castSucc.val, Nat.lt_of_lt_of_le i.castSucc.isLt hmn⟩) =
+              sumFin (m'' + 1) (fun i => f ⟨i.val, Nat.lt_of_lt_of_le i.isLt (Nat.le_of_succ_le hmn)⟩) := rfl
+          have hTailEq : f ⟨(⟨m'' + 1, Nat.lt_succ_self (m'' + 1)⟩ : Fin (m'' + 2)).val, hmn⟩ =
+              f ⟨m'' + 1, hmn⟩ := rfl
+          rw [hEq, hTailEq]
+          omega
 
 /-- Delsarte LP Dual Soundness for binary code size `A(n, d)`:
     Given distance distribution `a : Fin n → Int` (`a 0 ≤ 1`, and for `j ≥ 1`, either `a j = 0`
@@ -279,7 +191,7 @@ theorem delsarte_dual_certificate_sound (n : Nat) (hn : 0 < n)
           = sumFin n (fun j => sumFin n (fun k => a j * (y k * K k j))) := by
               congr 1; funext j; exact (sumFin_mul_left n (a j) (fun k => y k * K k j)).symm
       _ = sumFin n (fun k => sumFin n (fun j => a j * (y k * K k j))) :=
-          sumFin_swap n n (fun j k => a j * (y k * K k j))
+          sumFin_swap (fun j k => a j * (y k * K k j))
       _ = sumFin n (fun k => sumFin n (fun j => y k * (a j * K k j))) := by
           congr 1; funext k; congr 1; funext j; exact Int.mul_left_comm (a j) (y k) (K k j)
       _ = sumFin n (fun k => y k * sumFin n (fun j => a j * K k j)) := by
