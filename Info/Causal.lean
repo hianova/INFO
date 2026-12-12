@@ -269,4 +269,143 @@ theorem driven_ring3_irreversible_vs_symmetric_2pt :
   revert hKol
   decide
 
+/-! ## Section 5: Causal Partial Order, Emergent Relational Information Metric & Wormhole Shortcut -/
+
+/-- Strict causal partial order: irreflexive and transitive (time = directed update precedence). -/
+def IsStrictCausalOrder {α : Type} (prec : α → α → Prop) : Prop :=
+  (∀ a, ¬ prec a a) ∧ (∀ a b c, prec a b → prec b c → prec a c)
+
+/-- Spacelike concurrency relation: neither event causally precedes the other. -/
+def IsSpacelike {α : Type} (prec : α → α → Prop) (a b : α) : Prop :=
+  ¬ prec a b ∧ ¬ prec b a
+
+theorem causal_poset_asymmetric_vs_spacelike_symmetric {α : Type}
+    (prec : α → α → Prop) (hOrd : IsStrictCausalOrder prec) :
+    (∀ a b, prec a b → ¬ prec b a) ∧
+      (∀ a b, prec a b → ¬ (∀ x y, prec x y ↔ prec y x)) ∧
+      (∀ a, IsSpacelike prec a a) ∧
+      (∀ a b, IsSpacelike prec a b ↔ IsSpacelike prec b a) := by
+  rcases hOrd with ⟨hIrr, hTrans⟩
+  have hAsym : ∀ a b, prec a b → ¬ prec b a := by
+    intro a b hab hba
+    exact hIrr a (hTrans a b a hab hba)
+  refine ⟨hAsym, ?_, ?_, ?_⟩
+  · intro a b hab hSym
+    exact hAsym a b hab ((hSym a b).mp hab)
+  · intro a
+    exact ⟨hIrr a, hIrr a⟩
+  · intro a b
+    exact ⟨fun ⟨h1, h2⟩ => ⟨h2, h1⟩, fun ⟨h1, h2⟩ => ⟨h2, h1⟩⟩
+
+/-- Rajski Variation-of-Information relational metric `d_I(X,Y) = 2 H(X,Y) - H(X) - H(Y)`. -/
+def varInfo {α : Type} (h1 : α → Int) (h2 : α → α → Int) (x y : α) : Int :=
+  2 * h2 x y - h1 x - h1 y
+
+/-- Mutual information `I(X:Y) = H(X) + H(Y) - H(X,Y)`. -/
+def mutInfo {α : Type} (h1 : α → Int) (h2 : α → α → Int) (x y : α) : Int :=
+  h1 x + h1 y - h2 x y
+
+theorem relational_metric_from_ssa_and_monotonicity {α : Type}
+    (h1 : α → Int) (h2 : α → α → Int) (h3 : α → α → α → Int)
+    (hSelf : ∀ x, h2 x x = h1 x)
+    (hSym : ∀ x y, h2 x y = h2 y x)
+    (hMono2 : ∀ x y, h1 x ≤ h2 x y)
+    (hSSA : ∀ x y z, h3 x y z + h1 y ≤ h2 x y + h2 y z)
+    (hMono3 : ∀ x y z, h2 x z ≤ h3 x y z) :
+    (∀ x, varInfo h1 h2 x x = 0) ∧
+      (∀ x y, 0 ≤ varInfo h1 h2 x y) ∧
+      (∀ x y, varInfo h1 h2 x y = varInfo h1 h2 y x) ∧
+      (∀ x y z, varInfo h1 h2 x z ≤ varInfo h1 h2 x y + varInfo h1 h2 y z) ∧
+      (∀ x y, mutInfo h1 h2 x y ≤ h1 x ∧ mutInfo h1 h2 x y ≤ h1 y) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro x
+    unfold varInfo
+    rw [hSelf x]
+    omega
+  · intro x y
+    unfold varInfo
+    have hx := hMono2 x y
+    have hy := hMono2 y x
+    rw [hSym y x] at hy
+    omega
+  · intro x y
+    unfold varInfo
+    rw [hSym x y]
+    omega
+  · intro x y z
+    unfold varInfo
+    have hssa := hSSA x y z
+    have hm := hMono3 x y z
+    omega
+  · intro x y
+    unfold mutInfo
+    have hx := hMono2 x y
+    have hy := hMono2 y x
+    rw [hSym y x] at hy
+    omega
+
+/-- Marginal von Neumann entropies `(S(X), S(Y), S(Z)) = (1, 2, 1)` for 2-Bell ER=EPR triad. -/
+def qBell1 : Fin 3 → Int
+  | ⟨0, _⟩ => 1
+  | ⟨1, _⟩ => 2
+  | _      => 1
+
+/-- Pairwise von Neumann entropies for 2-Bell pairs `(q1, q3)` and `(q2, q4)` with `Y = (q3, q4)`. -/
+def qBell2 : Fin 3 → Fin 3 → Int
+  | ⟨0, _⟩, ⟨0, _⟩ => 1
+  | ⟨1, _⟩, ⟨1, _⟩ => 2
+  | ⟨2, _⟩, ⟨2, _⟩ => 1
+  | ⟨0, _⟩, ⟨1, _⟩ => 1
+  | ⟨1, _⟩, ⟨0, _⟩ => 1
+  | ⟨1, _⟩, ⟨2, _⟩ => 1
+  | ⟨2, _⟩, ⟨1, _⟩ => 1
+  | _,      _      => 2
+
+/-- Global pure 4-qubit state entropy `S(X, Y, Z) = 0`. -/
+def qBell3 : Int := 0
+
+theorem quantum_entanglement_breaks_classical_metric_witness :
+    (∀ x y : Fin 3, qBell2 x y = qBell2 y x) ∧
+      qBell3 + qBell1 1 = qBell2 0 1 + qBell2 1 2 ∧
+      qBell3 < qBell2 0 2 ∧
+      mutInfo qBell1 qBell2 0 1 = 2 ∧
+      qBell1 0 < mutInfo qBell1 qBell2 0 1 ∧
+      varInfo qBell1 qBell2 0 1 = -1 ∧
+      varInfo qBell1 qBell2 1 2 = -1 ∧
+      varInfo qBell1 qBell2 0 2 = 2 ∧
+      varInfo qBell1 qBell2 0 1 + varInfo qBell1 qBell2 1 2 < varInfo qBell1 qBell2 0 2 := by
+  decide
+
+/-- Local 1D nearest-neighbor chain distance `|a - b|`. -/
+def chainDist (a b : Nat) : Nat :=
+  if a ≤ b then b - a else a - b
+
+/-- Relational graph distance after bridging endpoints `0` and `L - 1` by a 1-hop nonlocal link. -/
+def wormholeDist (L a b : Nat) : Nat :=
+  min (chainDist a b)
+    (min (chainDist a 0 + 1 + chainDist (L - 1) b)
+         (chainDist a (L - 1) + 1 + chainDist 0 b))
+
+theorem causal_cone_non_signaling_vs_wormhole_shortcut (L t : Nat) (hL : 3 ≤ L) (ht : t < L - 1) :
+    (∀ a b c : Nat, chainDist a c ≤ chainDist a b + chainDist b c) ∧
+      (∀ a b : Nat, chainDist a b = chainDist b a) ∧
+      t < chainDist 0 (L - 1) ∧
+      wormholeDist L 0 (L - 1) = 1 ∧
+      wormholeDist L 0 (L - 1) < chainDist 0 (L - 1) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro a b c
+    unfold chainDist
+    split <;> split <;> split <;> omega
+  · intro a b
+    unfold chainDist
+    split <;> split <;> omega
+  · unfold chainDist
+    split <;> omega
+  · unfold wormholeDist chainDist
+    simp only [Nat.zero_le, ↓reduceIte]
+    split <;> omega
+  · unfold wormholeDist chainDist
+    simp only [Nat.zero_le, ↓reduceIte]
+    split <;> omega
+
 end Info.Causal
