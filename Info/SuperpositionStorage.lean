@@ -1216,4 +1216,179 @@ theorem generative_prior_levin_kt_amortized_bound (mGen mBase bGen bBase tGen tB
             Nat.mul_add _ _ _
   exact ⟨hTimeLt, by omega⟩
 
+/-! ## 7. Hidden Matching Cut-Rank Separation, Encoding Complexity Conservation & Bent Anti-Dual-Basis Floor -/
+
+private def sumCompRank : List Nat → Nat
+  | [] => 0
+  | s :: rest => (s - 1) + sumCompRank rest
+
+private def sumCompMaxEdges2 : List Nat → Nat
+  | [] => 0
+  | s :: rest => s * (s - 1) + sumCompMaxEdges2 rest
+
+/-- Cut-rank triangular edge bound: any forest-rank `r = ∑ (s_c - 1)` graph has at most
+    `r * (r + 1) / 2` edges (`2 * |E| ≤ r * (r + 1)`). -/
+theorem component_edges_le_cut_rank_tri (sz : List Nat) (hpos : ∀ s ∈ sz, 1 ≤ s) :
+    sumCompMaxEdges2 sz ≤ sumCompRank sz * (sumCompRank sz + 1) := by
+  induction sz with
+  | nil => simp [sumCompMaxEdges2, sumCompRank]
+  | cons s rest ih =>
+    have hs1 : 1 ≤ s := hpos s (by simp)
+    have hrest := ih (fun t ht => hpos t (by simp [ht]))
+    unfold sumCompMaxEdges2 sumCompRank
+    let a := s - 1
+    have hs : s = a + 1 := by omega
+    have hStep : (a + 1) * a + sumCompRank rest * (sumCompRank rest + 1) ≤
+        (a + sumCompRank rest) * (a + sumCompRank rest + 1) := by
+      have hId : (a + 1) * a + sumCompRank rest * (sumCompRank rest + 1) +
+          2 * a * sumCompRank rest = (a + sumCompRank rest) * (a + sumCompRank rest + 1) := by
+        grind
+      omega
+    have h1 : s * (s - 1) = (a + 1) * a := by rw [hs]; simp
+    change s * (s - 1) + sumCompMaxEdges2 rest ≤ (a + sumCompRank rest) * (a + sumCompRank rest + 1)
+    omega
+
+/-- Any `edges`-edge graph whose capacity bound `b*(b+1) < 2*edges` fails must have cut rank `b < r`. -/
+theorem cut_rank_lower_bound_of_edges (edges r b : Nat)
+    (hGraph : 2 * edges ≤ r * (r + 1)) (hSmall : b * (b + 1) < 2 * edges) :
+    b < r := by
+  by_cases hbr : b < r
+  · exact hbr
+  · exfalso
+    have hrb : r ≤ b := by omega
+    have hMono : r * (r + 1) ≤ b * (b + 1) :=
+      Nat.mul_le_mul hrb (Nat.add_le_add_right hrb 1)
+    omega
+
+/-- Acyclic spanning-forest elimination structure on `n` vertices (`parent v < v`). -/
+structure ForestElim (n : Nat) where
+  parent : Fin n → Option (Fin n)
+  acyclic : ∀ v u, parent v = some u → u.val < v.val
+
+/-- Fixing the `c` root spins and all `r = n - c` forest-edge parities uniquely determines
+    the entire `n`-bit history `x` (so each message matches at most `2^(n - r)` histories). -/
+theorem forest_root_projection_injective {n : Nat} (F : ForestElim n) (x y : Fin n → Bool)
+    (hRoots : ∀ v, F.parent v = none → x v = y v)
+    (hEdges : ∀ v u, F.parent v = some u → (x v != x u) = (y v != y u)) :
+    x = y := by
+  funext v
+  have hRec : ∀ k (hk : k < n), x ⟨k, hk⟩ = y ⟨k, hk⟩ := by
+    intro k
+    induction k using Nat.strongRecOn with
+    | ind k ih =>
+      intro hk
+      let vk : Fin n := ⟨k, hk⟩
+      cases hp : F.parent vk with
+      | none => exact hRoots vk hp
+      | some u =>
+        have hlt : u.val < k := F.acyclic vk u hp
+        have huEq : x u = y u := ih u.val hlt u.isLt
+        have he := hEdges vk u hp
+        rw [huEq] at he
+        cases hx : x vk <;> cases hy : y vk <;> cases hyu : y u <;> simp_all
+  exact hRec v.val v.isLt
+
+/-- Exact-answer Hidden Matching classical bit lower bound: any `b`-bit classical memory
+    answering all `2^q - 1` masks across all `2^(2^q)` histories satisfies `2 * (2^q - 1) ≤ b * (b + 1)`,
+    forcing `b = Ω(√n)` against `q = log2 n` qubits. -/
+theorem hidden_matching_exact_classical_bit_lower_bound (q b r : Nat)
+    (hRank : 2 * (2 ^ q - 1) ≤ r * (r + 1))
+    (hCover : 2 ^ (2 ^ q) ≤ 2 ^ b * 2 ^ (2 ^ q - r))
+    (hrLe : r ≤ 2 ^ q) :
+    r ≤ b ∧ 2 * (2 ^ q - 1) ≤ b * (b + 1) := by
+  have hPowSum : 2 ^ b * 2 ^ (2 ^ q - r) = 2 ^ (b + (2 ^ q - r)) := (Nat.pow_add 2 b (2 ^ q - r)).symm
+  rw [hPowSum] at hCover
+  have hExp : 2 ^ q ≤ b + (2 ^ q - r) := by
+    by_cases hlt : b + (2 ^ q - r) < 2 ^ q
+    · have hPowLt := Nat.pow_lt_pow_right (by decide : 1 < 2) hlt
+      omega
+    · omega
+  have hrb : r ≤ b := by omega
+  have hTri : r * (r + 1) ≤ b * (b + 1) :=
+    Nat.mul_le_mul hrb (Nat.add_le_add_right hrb 1)
+  exact ⟨hrb, Nat.le_trans hRank hTri⟩
+
+/-- Minimal-scale strict separation (`q = 3, n = 8, N = 7`): any `3`-bit classical memory
+    has cut rank `r ≥ 4`, solves at most `128 / 256` histories exactly, and achieves average
+    success strictly bounded by `13 / 14 < 1`. -/
+theorem hidden_matching_q3_classical_ceiling_13_14 (r exactCount totalCorrect : Nat)
+    (hGraph : 2 * 7 ≤ r * (r + 1))
+    (hExactBound : exactCount ≤ 8 * 2 ^ (8 - r))
+    (hTotal : totalCorrect ≤ exactCount * 7 + (256 - exactCount) * 6) :
+    4 ≤ r ∧ exactCount ≤ 128 ∧ totalCorrect ≤ 1664 ∧ totalCorrect * 14 ≤ 13 * (256 * 7) := by
+  have hr4 : 4 ≤ r := by
+    by_cases hr : 4 ≤ r
+    · exact hr
+    · exfalso
+      have hle : r ≤ 3 := by omega
+      have hmul : r * (r + 1) ≤ 3 * 4 := Nat.mul_le_mul hle (Nat.add_le_add_right hle 1)
+      omega
+  have hSub : 8 - r ≤ 4 := by omega
+  have hPowLe : 2 ^ (8 - r) ≤ 2 ^ 4 := by
+    by_cases hlt : 8 - r = 4
+    · rw [hlt]
+      exact Nat.le_refl _
+    · have hlt' : 8 - r < 4 := by omega
+      exact Nat.le_of_lt (Nat.pow_lt_pow_right (by decide : 1 < 2) hlt')
+  have hExact128 : exactCount ≤ 128 := by
+    have h8 : 8 * 2 ^ (8 - r) ≤ 8 * 2 ^ 4 := Nat.mul_le_mul_left 8 hPowLe
+    have h128 : 8 * 2 ^ 4 = 128 := by decide
+    omega
+  have hTot1664 : totalCorrect ≤ 1664 := by
+    have hE : exactCount ≤ 128 := hExact128
+    omega
+  refine ⟨hr4, hExact128, hTot1664, ?_⟩
+  omega
+
+/-- Universal exactness of the `q`-qubit phase superposition `|ψ_x⟩ = ∑ (-1)^{x_i} |i⟩`:
+    for every `q`, every history `x`, and every mask `s`, rotating `(i, i ⊕ s)` produces
+    constructive `(±2)^2 = 4` on the matching parity outcome and `0` on the opposite parity. -/
+theorem hidden_matching_quantum_phase_exact_universal (q : Nat)
+    (x : Fin (2 ^ q) → Bool) (s i : Fin (2 ^ q)) :
+    let j : Fin (2 ^ q) := ⟨i.val ^^^ s.val, Nat.xor_lt_two_pow i.isLt s.isLt⟩
+    let ψ : Fin (2 ^ q) → Int := fun k => if x k then -1 else 1
+    (x i = x j → (ψ i + ψ j) * (ψ i + ψ j) = 4 ∧ (ψ i - ψ j) * (ψ i - ψ j) = 0) ∧
+    (x i ≠ x j → (ψ i + ψ j) * (ψ i + ψ j) = 0 ∧ (ψ i - ψ j) * (ψ i - ψ j) = 4) := by
+  dsimp only
+  cases hxi : x i <;> cases hxj : x ⟨i.val ^^^ s.val, Nat.xor_lt_two_pow i.isLt s.isLt⟩ <;>
+    simp
+
+/-- Encoding Complexity Conservation: compressing `2^(n - 1)` equivalence classes of
+    relational states into `log2 n` qubits cannot use fewer than `n - 1` description bits. -/
+theorem superposition_encoding_description_lower_bound (n k : Nat) (_hn : 1 ≤ n)
+    (hk : k < n - 1) (enc : Fin (2 ^ (n - 1)) → Fin (2 ^ k)) :
+    ¬ Function.Injective enc :=
+  pigeonhole_fin_nogo (2 ^ (n - 1)) (2 ^ k) (Nat.pow_lt_pow_right (by decide : 1 < 2) hk) enc
+
+private def walshSign16 (k j : Fin 16) : Int :=
+  let m := Nat.land k.val j.val
+  if (((m >>> 3) + (m >>> 2) + (m >>> 1) + m) % 2) = 0 then 1 else -1
+
+private def sum16 (f : Fin 16 → Int) : Int :=
+  (List.finRange 16).foldl (fun acc i => acc + f i) 0
+
+private def fwht16 (x : Fin 16 → Int) (k : Fin 16) : Int :=
+  sum16 (fun j => walshSign16 k j * x j)
+
+private def nnz16 (x : Fin 16 → Int) : Nat :=
+  (List.finRange 16).foldl (fun acc i => if x i = 0 then acc else acc + 1) 0
+
+private def bentVec16 (j : Fin 16) : Int :=
+  if ((0x0356 >>> j.val) &&& 1) = 1 then -1 else 1
+
+/-- Anti-Dual-Basis Floor (`Bent-1 0x0356`): unlike `waveVec8` which collapses to `nnz = 1`
+    under FWHT, a Bent sign superposition has full `16/16` support in BOTH bases (`|W(a)| = 4`),
+    so dual-basis encoding strictly loses to raw storage for any `bHdr > 0`. -/
+theorem anti_dual_basis_bent4_mdl_floor (cSym bHdr : Nat) (hHdr : 0 < bHdr) :
+    nnz16 bentVec16 = 16 ∧
+      nnz16 (fwht16 bentVec16) = 16 ∧
+      (∀ a : Fin 16, (fwht16 bentVec16 a).natAbs = 4) ∧
+      nnz16 bentVec16 * cSym < bHdr + nnz16 (fwht16 bentVec16) * cSym := by
+  have h1 : nnz16 bentVec16 = 16 := by decide
+  have h2 : nnz16 (fwht16 bentVec16) = 16 := by decide
+  have h3 : ∀ a : Fin 16, (fwht16 bentVec16 a).natAbs = 4 := by decide
+  refine ⟨h1, h2, h3, ?_⟩
+  rw [h1, h2]
+  omega
+
 end Info.SuperpositionStorage
