@@ -1391,4 +1391,343 @@ theorem anti_dual_basis_bent4_mdl_floor (cSym bHdr : Nat) (hHdr : 0 < bHdr) :
   rw [h1, h2]
   omega
 
+/-! ## 8. Basis-Symmetry Specificity, Complex Imaginarity Time-Arrow & Iso-Spectral Phase Fiber -/
+
+/-- Squared norm `re^2 + im^2` of a `GaussInt` amplitude. -/
+def gNormSq (z : GaussInt) : Int :=
+  z.re * z.re + z.im * z.im
+
+private def walshSign4 (k j : Fin 4) : Int :=
+  let m := Nat.land k.val j.val
+  if (((m >>> 1) + m) % 2) = 0 then 1 else -1
+
+private def fwht4 (x : Fin 4 → Int) (k : Fin 4) : Int :=
+  walshSign4 k 0 * x 0 + walshSign4 k 1 * x 1 + walshSign4 k 2 * x 2 + walshSign4 k 3 * x 3
+
+private def cycShift4 (s : Fin 4) (x : Fin 4 → Int) (t : Fin 4) : Int :=
+  x ⟨(t.val + (4 - s.val)) % 4, Nat.mod_lt _ (by decide)⟩
+
+private def cycRev4 (x : Fin 4 → Int) (t : Fin 4) : Int :=
+  x ⟨(4 - t.val) % 4, Nat.mod_lt _ (by decide)⟩
+
+/-- Exact 4-point DFT over `GaussInt` (`Z[i]`). -/
+def dft4G (x : Fin 4 → Int) (k : Fin 4) : GaussInt :=
+  match k.val with
+  | 0 => ⟨x 0 + x 1 + x 2 + x 3, 0⟩
+  | 1 => ⟨x 0 - x 2, x 3 - x 1⟩
+  | 2 => ⟨x 0 - x 1 + x 2 - x 3, 0⟩
+  | _ => ⟨x 0 - x 2, x 1 - x 3⟩
+
+/-- 4-point DFT power spectrum `|X(k)|^2`. -/
+def power4G (x : Fin 4 → Int) (k : Fin 4) : Int :=
+  gNormSq (dft4G x k)
+
+/-- Exact 3rd-order Bispectrum `B_x(k1, k2) = X(k1) * X(k2) * conj(X(k1 + k2))` over `GaussInt`. -/
+def bispec4G (x : Fin 4 → Int) (k1 k2 : Fin 4) : GaussInt :=
+  dft4G x k1 * dft4G x k2 * GaussInt.conj (dft4G x ⟨(k1.val + k2.val) % 4, Nat.mod_lt _ (by decide)⟩)
+
+private def powNegIG (m : Fin 4) : GaussInt :=
+  match m.val with
+  | 0 => ⟨1, 0⟩
+  | 1 => ⟨0, -1⟩
+  | 2 => ⟨-1, 0⟩
+  | _ => ⟨0, 1⟩
+
+private def bentOrth16 (j : Fin 16) : Int :=
+  if ((0xd222 >>> j.val) &&& 1) = 1 then -1 else 1
+
+private def xorAutocorr16 (x : Fin 16 → Int) (s : Fin 16) : Int :=
+  sum16 (fun j => x j * x ⟨(j.val ^^^ s.val) % 16, Nat.mod_lt _ (by decide)⟩)
+
+/-- Phase-signed amplitude vector `i ↦ (-1)^{bits i} * A i`. -/
+def phaseSignVec {m : Nat} (A : Fin m → Int) (bits : Fin m → Bool) : Fin m → Int :=
+  fun i => (if bits i then -1 else 1) * A i
+
+/-- Basis-symmetry specificity: Walsh-4 lacks cyclic time-shift invariance (`9 ≠ 1` on mode 2),
+    whereas cyclic DFT-4 power spectrum is strictly invariant under cyclic shifts. -/
+theorem walsh4_not_cyclic_time_shift_invariant :
+    let x : Fin 4 → Int := fun t => match t.val with | 0 => 1 | 1 => 2 | _ => 0
+    let xs := cycShift4 1 x
+    (∀ k : Fin 4, power4G xs k = power4G x k) ∧
+      fwht4 x 2 * fwht4 x 2 = 9 ∧
+      fwht4 xs 2 * fwht4 xs 2 = 1 ∧
+      fwht4 x 2 * fwht4 x 2 ≠ fwht4 xs 2 * fwht4 xs 2 := by
+  decide
+
+private theorem fin4_cases_st : ∀ i : Fin 4, i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 := by
+  decide
+
+private theorem butterfly2_sq (a b : Int) :
+    (a + b) * (a + b) + (a - b) * (a - b) = 2 * (a * a + b * b) := by
+  simp only [Int.add_mul, Int.mul_add, Int.sub_mul, Int.mul_sub]
+  have hba : b * a = a * b := Int.mul_comm b a
+  omega
+
+private theorem dft4G_rev_conj (x : Fin 4 → Int) (k : Fin 4) :
+    dft4G (cycRev4 x) k = GaussInt.conj (dft4G x k) := by
+  rcases fin4_cases_st k with rfl | rfl | rfl | rfl
+  · change (⟨x 0 + x 3 + x 2 + x 1, 0⟩ : GaussInt) = ⟨x 0 + x 1 + x 2 + x 3, -0⟩
+    congr 1; omega
+  · change (⟨x 0 - x 2, x 1 - x 3⟩ : GaussInt) = ⟨x 0 - x 2, -(x 3 - x 1)⟩
+    congr 1; omega
+  · change (⟨x 0 - x 3 + x 2 - x 1, 0⟩ : GaussInt) = ⟨x 0 - x 1 + x 2 - x 3, -0⟩
+    congr 1; omega
+  · change (⟨x 0 - x 2, x 3 - x 1⟩ : GaussInt) = ⟨x 0 - x 2, -(x 1 - x 3)⟩
+    congr 1; omega
+
+/-- Complex DFT imaginarity is necessary and sufficient for broken time-reversal symmetry,
+    while exact Parseval conservation holds and `|X(k)|^2` stays blind to reversal. -/
+theorem dft4_gint_imaginarity_iff_time_asymmetry (x : Fin 4 → Int) :
+    (power4G x 0 + power4G x 1 + power4G x 2 + power4G x 3 =
+        4 * (x 0 * x 0 + x 1 * x 1 + x 2 * x 2 + x 3 * x 3)) ∧
+      (∀ k : Fin 4, dft4G (cycRev4 x) k = GaussInt.conj (dft4G x k) ∧
+        power4G (cycRev4 x) k = power4G x k) ∧
+      ((∀ k : Fin 4, (dft4G x k).im = 0) ↔ (∀ t : Fin 4, cycRev4 x t = x t)) := by
+  refine ⟨?_, ?_, ?_⟩
+  · have hp0 : power4G x 0 = (x 0 + x 1 + x 2 + x 3) * (x 0 + x 1 + x 2 + x 3) := by
+      change (x 0 + x 1 + x 2 + x 3) * (x 0 + x 1 + x 2 + x 3) + 0 * 0 = _
+      omega
+    have hp1 : power4G x 1 = (x 0 - x 2) * (x 0 - x 2) + (x 3 - x 1) * (x 3 - x 1) := rfl
+    have hp2 : power4G x 2 = (x 0 - x 1 + x 2 - x 3) * (x 0 - x 1 + x 2 - x 3) := by
+      change (x 0 - x 1 + x 2 - x 3) * (x 0 - x 1 + x 2 - x 3) + 0 * 0 = _
+      omega
+    have hp3 : power4G x 3 = (x 0 - x 2) * (x 0 - x 2) + (x 1 - x 3) * (x 1 - x 3) := rfl
+    rw [hp0, hp1, hp2, hp3]
+    have h02 := butterfly2_sq (x 0 + x 2) (x 1 + x 3)
+    have hA := butterfly2_sq (x 0) (x 2)
+    have hB := butterfly2_sq (x 1) (x 3)
+    have he0 : x 0 + x 1 + x 2 + x 3 = (x 0 + x 2) + (x 1 + x 3) := by omega
+    have he2 : x 0 - x 1 + x 2 - x 3 = (x 0 + x 2) - (x 1 + x 3) := by omega
+    have he3 : (x 1 - x 3) * (x 1 - x 3) = (x 3 - x 1) * (x 3 - x 1) := by
+      have hm : x 1 - x 3 = -(x 3 - x 1) := by omega
+      rw [hm, Int.neg_mul_neg]
+    rw [he0, he2, he3]
+    omega
+  · intro k
+    refine ⟨dft4G_rev_conj x k, ?_⟩
+    unfold power4G gNormSq
+    rw [dft4G_rev_conj x k]
+    change (dft4G x k).re * (dft4G x k).re + (-(dft4G x k).im) * (-(dft4G x k).im) =
+      (dft4G x k).re * (dft4G x k).re + (dft4G x k).im * (dft4G x k).im
+    rw [Int.neg_mul_neg]
+  · constructor
+    · intro hIm t
+      have h1 := hIm 1
+      change x 3 - x 1 = 0 at h1
+      rcases fin4_cases_st t with rfl | rfl | rfl | rfl
+      · rfl
+      · change x 3 = x 1; omega
+      · rfl
+      · change x 1 = x 3; omega
+    · intro hSym k
+      have hk := congrArg GaussInt.im (dft4G_rev_conj x k)
+      have hx : cycRev4 x = x := funext hSym
+      rw [hx] at hk
+      change (dft4G x k).im = -(dft4G x k).im at hk
+      omega
+
+private theorem gint_mul_comm (a b : GaussInt) : a * b = b * a := by
+  change GaussInt.mul a b = GaussInt.mul b a
+  unfold GaussInt.mul
+  have h1 : a.re * b.re = b.re * a.re := Int.mul_comm _ _
+  have h2 : a.im * b.im = b.im * a.im := Int.mul_comm _ _
+  have h3 : a.re * b.im = b.im * a.re := Int.mul_comm _ _
+  have h4 : a.im * b.re = b.re * a.im := Int.mul_comm _ _
+  congr 1 <;> omega
+
+private theorem gint_mul_assoc (a b c : GaussInt) : (a * b) * c = a * (b * c) := by
+  change GaussInt.mul (GaussInt.mul a b) c = GaussInt.mul a (GaussInt.mul b c)
+  unfold GaussInt.mul
+  dsimp only
+  simp only [Int.sub_mul, Int.mul_sub, Int.add_mul, Int.mul_add]
+  have m1 : a.re * b.re * c.re = a.re * (b.re * c.re) := Int.mul_assoc _ _ _
+  have m2 : a.im * b.im * c.re = a.im * (b.im * c.re) := Int.mul_assoc _ _ _
+  have m3 : a.re * b.im * c.im = a.re * (b.im * c.im) := Int.mul_assoc _ _ _
+  have m4 : a.im * b.re * c.im = a.im * (b.re * c.im) := Int.mul_assoc _ _ _
+  have m5 : a.re * b.re * c.im = a.re * (b.re * c.im) := Int.mul_assoc _ _ _
+  have m6 : a.im * b.im * c.im = a.im * (b.im * c.im) := Int.mul_assoc _ _ _
+  have m7 : a.re * b.im * c.re = a.re * (b.im * c.re) := Int.mul_assoc _ _ _
+  have m8 : a.im * b.re * c.re = a.im * (b.re * c.re) := Int.mul_assoc _ _ _
+  congr 1 <;> omega
+
+private theorem gint_conj_mul (a b : GaussInt) :
+    GaussInt.conj (a * b) = GaussInt.conj a * GaussInt.conj b := by
+  change GaussInt.conj (GaussInt.mul a b) = GaussInt.mul (GaussInt.conj a) (GaussInt.conj b)
+  unfold GaussInt.conj GaussInt.mul
+  dsimp only
+  simp only [Int.neg_mul, Int.mul_neg, Int.neg_neg]
+  congr 1 <;> omega
+
+private theorem gint_one_mul_left (a : GaussInt) : (⟨1, 0⟩ : GaussInt) * a = a := by
+  change GaussInt.mul ⟨1, 0⟩ a = a
+  unfold GaussInt.mul
+  dsimp only
+  simp only [Int.one_mul, Int.zero_mul, Int.sub_zero, Int.add_zero]
+
+private theorem dft4G_shift_eigen (x : Fin 4 → Int) (s k : Fin 4) :
+    dft4G (cycShift4 s x) k =
+      powNegIG ⟨(k.val * s.val) % 4, Nat.mod_lt _ (by decide)⟩ * dft4G x k := by
+  rcases fin4_cases_st s with rfl | rfl | rfl | rfl <;>
+    rcases fin4_cases_st k with rfl | rfl | rfl | rfl
+  · change (⟨x 0 + x 1 + x 2 + x 3, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 + x 1 + x 2 + x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul, Int.sub_zero, Int.add_zero]
+  · change (⟨x 0 - x 2, x 3 - x 1⟩ : GaussInt) = GaussInt.mul ⟨1, 0⟩ ⟨x 0 - x 2, x 3 - x 1⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul, Int.sub_zero, Int.add_zero]
+  · change (⟨x 0 - x 1 + x 2 - x 3, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 - x 1 + x 2 - x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul, Int.sub_zero, Int.add_zero]
+  · change (⟨x 0 - x 2, x 1 - x 3⟩ : GaussInt) = GaussInt.mul ⟨1, 0⟩ ⟨x 0 - x 2, x 1 - x 3⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul, Int.sub_zero, Int.add_zero]
+  · change (⟨x 3 + x 0 + x 1 + x 2, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 + x 1 + x 2 + x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul, Int.sub_zero, Int.add_zero]
+    congr 1; omega
+  · change (⟨x 3 - x 1, x 2 - x 0⟩ : GaussInt) = GaussInt.mul ⟨0, -1⟩ ⟨x 0 - x 2, x 3 - x 1⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1 <;> omega
+  · change (⟨x 3 - x 0 + x 1 - x 2, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨-1, 0⟩ ⟨x 0 - x 1 + x 2 - x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1; omega
+  · change (⟨x 3 - x 1, x 0 - x 2⟩ : GaussInt) = GaussInt.mul ⟨0, 1⟩ ⟨x 0 - x 2, x 1 - x 3⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul]
+    congr 1 <;> omega
+  · change (⟨x 2 + x 3 + x 0 + x 1, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 + x 1 + x 2 + x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul]
+    congr 1; omega
+  · change (⟨x 2 - x 0, x 1 - x 3⟩ : GaussInt) = GaussInt.mul ⟨-1, 0⟩ ⟨x 0 - x 2, x 3 - x 1⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1 <;> omega
+  · change (⟨x 2 - x 3 + x 0 - x 1, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 - x 1 + x 2 - x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul]
+    congr 1; omega
+  · change (⟨x 2 - x 0, x 3 - x 1⟩ : GaussInt) = GaussInt.mul ⟨-1, 0⟩ ⟨x 0 - x 2, x 1 - x 3⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1 <;> omega
+  · change (⟨x 1 + x 2 + x 3 + x 0, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨1, 0⟩ ⟨x 0 + x 1 + x 2 + x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul]
+    congr 1; omega
+  · change (⟨x 1 - x 3, x 0 - x 2⟩ : GaussInt) = GaussInt.mul ⟨0, 1⟩ ⟨x 0 - x 2, x 3 - x 1⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.one_mul]
+    congr 1 <;> omega
+  · change (⟨x 1 - x 2 + x 3 - x 0, 0⟩ : GaussInt) =
+      GaussInt.mul ⟨-1, 0⟩ ⟨x 0 - x 1 + x 2 - x 3, 0⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1; omega
+  · change (⟨x 1 - x 3, x 2 - x 0⟩ : GaussInt) = GaussInt.mul ⟨0, -1⟩ ⟨x 0 - x 2, x 1 - x 3⟩
+    unfold GaussInt.mul; dsimp only; simp only [Int.zero_mul, Int.neg_mul, Int.one_mul]
+    congr 1 <;> omega
+
+private theorem powNegIG_bispec_cancel :
+    ∀ s k1 k2 : Fin 4,
+      powNegIG ⟨(k1.val * s.val) % 4, Nat.mod_lt _ (by decide)⟩ *
+        powNegIG ⟨(k2.val * s.val) % 4, Nat.mod_lt _ (by decide)⟩ *
+        GaussInt.conj (powNegIG ⟨(((k1.val + k2.val) % 4) * s.val) % 4, Nat.mod_lt _ (by decide)⟩) =
+        ⟨1, 0⟩ := by
+  decide
+
+private theorem bispec4G_rev_im_neg (x : Fin 4 → Int) (k1 k2 : Fin 4) :
+    (bispec4G (cycRev4 x) k1 k2).im = -(bispec4G x k1 k2).im := by
+  have hConj : bispec4G (cycRev4 x) k1 k2 = GaussInt.conj (bispec4G x k1 k2) := by
+    unfold bispec4G
+    rw [dft4G_rev_conj x k1, dft4G_rev_conj x k2,
+        dft4G_rev_conj x ⟨(k1.val + k2.val) % 4, Nat.mod_lt _ (by decide)⟩]
+    rw [gint_conj_mul, gint_conj_mul]
+  rw [hConj]
+  rfl
+
+/-- 3rd-order `GaussInt` Bispectrum is shift-invariant, odd under time reversal, separates
+    iso-spectral `(1, 2, 0, 0)` from `(1, 0, 0, 2)` (`+4 ≠ -4`), and forces positive residual `16`
+    against any time-symmetric surrogate. -/
+theorem dft4_gint_bispectrum_separates_isospectral_time_arrow :
+    (∀ (x : Fin 4 → Int) (s k1 k2 : Fin 4), bispec4G (cycShift4 s x) k1 k2 = bispec4G x k1 k2) ∧
+      (∀ (x : Fin 4 → Int) (k1 k2 : Fin 4),
+        (bispec4G (cycRev4 x) k1 k2).im = -(bispec4G x k1 k2).im) ∧
+      (let x : Fin 4 → Int := fun t => match t.val with | 0 => 1 | 1 => 2 | _ => 0
+       (∀ k : Fin 4, power4G x k = power4G (cycRev4 x) k) ∧
+         (bispec4G x 1 1).im = 4 ∧
+         (bispec4G (cycRev4 x) 1 1).im = -4 ∧
+         (∀ y : Fin 4 → Int, (∀ t : Fin 4, cycRev4 y t = y t) →
+           ((bispec4G x 1 1).im - (bispec4G y 1 1).im) *
+             ((bispec4G x 1 1).im - (bispec4G y 1 1).im) = 16)) := by
+  refine ⟨?_, bispec4G_rev_im_neg, ?_⟩
+  · intro x s k1 k2
+    unfold bispec4G
+    rw [dft4G_shift_eigen x s k1, dft4G_shift_eigen x s k2,
+        dft4G_shift_eigen x s ⟨(k1.val + k2.val) % 4, Nat.mod_lt _ (by decide)⟩, gint_conj_mul]
+    let p1 := powNegIG ⟨(k1.val * s.val) % 4, Nat.mod_lt _ (by decide)⟩
+    let p2 := powNegIG ⟨(k2.val * s.val) % 4, Nat.mod_lt _ (by decide)⟩
+    let p3 := GaussInt.conj (powNegIG ⟨(((k1.val + k2.val) % 4) * s.val) % 4, Nat.mod_lt _ (by decide)⟩)
+    let x1 := dft4G x k1
+    let x2 := dft4G x k2
+    let x3 := GaussInt.conj (dft4G x ⟨(k1.val + k2.val) % 4, Nat.mod_lt _ (by decide)⟩)
+    change ((p1 * x1) * (p2 * x2)) * (p3 * x3) = (x1 * x2) * x3
+    have h12 : (p1 * x1) * (p2 * x2) = (p1 * p2) * (x1 * x2) := by
+      rw [gint_mul_assoc p1 x1 (p2 * x2), gint_mul_comm x1 (p2 * x2)]
+      rw [gint_mul_assoc p2 x2 x1, gint_mul_comm x2 x1, ← gint_mul_assoc p1 p2 (x1 * x2)]
+    rw [h12, gint_mul_assoc (p1 * p2) (x1 * x2) (p3 * x3)]
+    rw [gint_mul_comm (x1 * x2) (p3 * x3), gint_mul_assoc p3 x3 (x1 * x2)]
+    rw [← gint_mul_assoc (p1 * p2) p3 (x3 * (x1 * x2))]
+    have hcan : (p1 * p2) * p3 = ⟨1, 0⟩ := powNegIG_bispec_cancel s k1 k2
+    rw [hcan, gint_one_mul_left, gint_mul_comm]
+  · intro x
+    have hPow : ∀ k : Fin 4, power4G x k = power4G (cycRev4 x) k := by decide
+    have hxIm : (bispec4G x 1 1).im = 4 := by decide
+    have hrIm : (bispec4G (cycRev4 x) 1 1).im = -4 := by decide
+    refine ⟨hPow, hxIm, hrIm, ?_⟩
+    intro y hy
+    have hRev := bispec4G_rev_im_neg y 1 1
+    have hyEq : cycRev4 y = y := funext hy
+    rw [hyEq] at hRev
+    have hy0 : (bispec4G y 1 1).im = 0 := by omega
+    rw [hxIm, hy0]
+    decide
+
+/-- Two maximally flat `4`-bit Bent superpositions (`0x0356` vs `0xd222`) share IDENTICAL
+    unit time power `1`, IDENTICAL flat Walsh power `16`, and IDENTICAL XOR autocorrelation `(16, 0..0)`,
+    yet are strictly orthogonal (`dot = 0`) and separated by 3rd-order Walsh triple product (`+64 ≠ -64`). -/
+theorem bent4_isospectral_orthogonal_phase_separation :
+    (∀ t : Fin 16, bentVec16 t * bentVec16 t = 1 ∧ bentOrth16 t * bentOrth16 t = 1) ∧
+      (∀ a : Fin 16, fwht16 bentVec16 a * fwht16 bentVec16 a = 16 ∧
+        fwht16 bentOrth16 a * fwht16 bentOrth16 a = 16) ∧
+      (∀ s : Fin 16, xorAutocorr16 bentVec16 s = xorAutocorr16 bentOrth16 s) ∧
+      sum16 (fun t => bentVec16 t * bentOrth16 t) = 0 ∧
+      fwht16 bentVec16 1 * fwht16 bentVec16 2 * fwht16 bentVec16 3 = 64 ∧
+      fwht16 bentOrth16 1 * fwht16 bentOrth16 2 * fwht16 bentOrth16 3 = -64 := by
+  decide
+
+/-- Exponential iso-spectral phase fiber capacity: flipping signs on any non-vanishing amplitude vector `A`
+    produces `2^m` distinct states sharing identical pointwise magnitudes `(±A_i)^2 = A_i^2`, which cannot
+    be losslessly injected into `< m` bits by any single-shot magnitude-blind readout. -/
+theorem isospectral_phase_fiber_capacity_exponential (m k : Nat) (A : Fin m → Int)
+    (hNz : ∀ i, A i ≠ 0) (hk : k < m) :
+    (∀ (bits : Fin m → Bool) (i : Fin m),
+        phaseSignVec A bits i * phaseSignVec A bits i = A i * A i) ∧
+      (∀ b1 b2 : Fin m → Bool, phaseSignVec A b1 = phaseSignVec A b2 → b1 = b2) ∧
+      (∀ readout : Fin (2 ^ m) → Fin (2 ^ k), ¬ Function.Injective readout) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro bits i
+    unfold phaseSignVec
+    cases hbi : bits i <;> simp only [ite_true, ite_false, Bool.false_eq_true]
+    · rw [Int.one_mul]
+    · rw [Int.neg_mul, Int.one_mul, Int.neg_mul_neg]
+  · intro b1 b2 hEq
+    funext i
+    have hi := congrFun hEq i
+    unfold phaseSignVec at hi
+    have hne := hNz i
+    cases h1 : b1 i <;> cases h2 : b2 i <;> simp only [h1, h2, ite_true, ite_false, Bool.false_eq_true] at hi
+    · rfl
+    · rw [Int.one_mul, Int.neg_mul, Int.one_mul] at hi
+      omega
+    · rw [Int.one_mul, Int.neg_mul, Int.one_mul] at hi
+      omega
+    · rfl
+  · intro readout
+    exact pigeonhole_fin_nogo (2 ^ m) (2 ^ k) (Nat.pow_lt_pow_right (by decide : 1 < 2) hk) readout
+
 end Info.SuperpositionStorage
