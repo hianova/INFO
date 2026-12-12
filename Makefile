@@ -148,14 +148,14 @@ $(BUILD)/info_axioms.checked: $(INFO_THEORY_CHECKS)
 	@if grep -qiE '\bsorry\b' Info/Coding.lean Info/Induction.lean Info/Bounds.lean Info/Causal.lean Info/ProofMDL.lean Info/QuantumBounds.lean Info/SuperpositionStorage.lean Info/SuperposOrthML.lean Info/Theory.lean; then \
 		echo "ERROR: sorry found in Info theory modules"; exit 1; \
 	fi
-	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean"),("Info.SuperposOrthML","Info/SuperposOrthML.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==201, f"Expected 201 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean"),("Info.SuperposOrthML","Info/SuperposOrthML.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==210, f"Expected 210 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
 	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
 	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
 	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/info_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
 	@touch $@
 
 fast-lean: $(BUILD)/info_axioms.checked
-	@echo "[Gate 0 Incremental] PASS (Info.Theory 201 theorems, 0 sorryAx, 0 ofReduceBool)"
+	@echo "[Gate 0 Incremental] PASS (Info.Theory 210 theorems, 0 sorryAx, 0 ofReduceBool)"
 
 gate0-lean-theory: $(BUILD)/lean/Info/Theory.olean
 	@echo "[Gate 0] Checking 8 pure-theory pillars via leanchecker and axiom audit..."
@@ -163,11 +163,11 @@ gate0-lean-theory: $(BUILD)/lean/Info/Theory.olean
 		echo "ERROR: sorry found in Info theory modules"; exit 1; \
 	fi
 	@printf '%s\n' Info.Coding Info.Induction Info.Bounds Info.Causal Info.ProofMDL Info.QuantumBounds Info.SuperpositionStorage Info.SuperposOrthML Info.Theory | xargs -P $(JOBS) -I {} sh -c 'LEAN_PATH="$(BUILD)/lean" "$(LEANCHECKER)" "$$1" || exit 255' _ {}
-	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean"),("Info.SuperposOrthML","Info/SuperposOrthML.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==201, f"Expected 201 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@python3 -c 'import pathlib, re; mods=[("Info.Coding","Info/Coding.lean"),("Info.Induction","Info/Induction.lean"),("Info.Bounds","Info/Bounds.lean"),("Info.Causal","Info/Causal.lean"),("Info.ProofMDL","Info/ProofMDL.lean"),("Info.QuantumBounds","Info/QuantumBounds.lean"),("Info.SuperpositionStorage","Info/SuperpositionStorage.lean"),("Info.SuperposOrthML","Info/SuperposOrthML.lean")]; thms=[f"#print axioms {m}.{n}" for m,p in mods for n in re.findall(r"^theorem\s+(\S+)", pathlib.Path(p).read_text(encoding="utf-8"), re.M)]; assert len(thms)==210, f"Expected 210 theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/info_axioms.in").write_text("import Info.Theory\n" + "\n".join(thms) + "\n", encoding="utf-8")'
 	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/info_axioms.in > $(BUILD)/info_axioms.txt
 	@if grep -q 'sorryAx' $(BUILD)/info_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
 	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/info_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
-	@echo "[Gate 0] PASS (Info.Theory 201 theorems, 0 sorryAx, 0 ofReduceBool)"
+	@echo "[Gate 0] PASS (Info.Theory 210 theorems, 0 sorryAx, 0 ofReduceBool)"
 
 gate1-lean-schema: $(BUILD)/info_schema_abi.h
 	@echo "[Gate 1] Auditing Info.lean pure schema config and generated ABI header..."

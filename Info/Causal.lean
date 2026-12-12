@@ -166,4 +166,107 @@ theorem iv_joint_total_invariant_across_z (s : IVStrata) :
     s.p00_0 + s.p01_0 + s.p10_0 + s.p11_0 = s.p00_1 + s.p01_1 + s.p10_1 + s.p11_1 := by
   rw [balke_pearl_z0_simplex_sum, balke_pearl_z1_simplex_sum]
 
+/-! ## Section 4: Spectral Blindness, Temporal Folding MDL & Kolmogorov Cycle Irreversibility -/
+
+theorem spectral_blind_classifier_nogo {α β γ : Type}
+    (spec : α → β) (rev : α → α) (arrow : α → Int)
+    (hInv : ∀ x, spec (rev x) = spec x)
+    (hOdd : ∀ x, arrow (rev x) = -arrow x)
+    (x0 : α) (hNz : arrow x0 ≠ 0) :
+    (∀ clf : β → γ, clf (spec (rev x0)) = clf (spec x0)) ∧ arrow (rev x0) ≠ arrow x0 := by
+  refine ⟨fun clf => congrArg clf (hInv x0), ?_⟩
+  have h0 := hOdd x0
+  omega
+
+/-- Deterministic folding trajectory `(0, 1, 2, 1)` where state `1` has distinct preimages `0` and `2`. -/
+def foldSeq (t : Fin 4) : Fin 3 :=
+  match t.val with
+  | 0 => 0
+  | 1 => 1
+  | 2 => 2
+  | _ => 1
+
+/-- Deterministic forward state transition law `0 ↦ 1 ↦ 2 ↦ 1`. -/
+def foldFwd (s : Fin 3) : Fin 3 :=
+  match s.val with
+  | 0 => 1
+  | 1 => 2
+  | _ => 1
+
+private theorem foldSeq_fwd_step :
+    ∀ t : Fin 3, foldSeq ⟨t.val + 1, by omega⟩ = foldFwd (foldSeq ⟨t.val, by omega⟩) := by
+  decide
+
+theorem temporal_folding_causal_mdl_asymmetry (lenLawFwd lenLawBwd resBwd : Nat)
+    (hLaw : lenLawFwd ≤ lenLawBwd) (hBranch : 1 ≤ resBwd) :
+    (∀ t : Fin 3, foldSeq ⟨t.val + 1, by omega⟩ = foldFwd (foldSeq ⟨t.val, by omega⟩)) ∧
+      (¬ ∃ g : Fin 3 → Fin 3,
+        ∀ t : Fin 3, foldSeq ⟨t.val, by omega⟩ = g (foldSeq ⟨t.val + 1, by omega⟩)) ∧
+      lenLawFwd + 0 < lenLawBwd + resBwd := by
+  refine ⟨foldSeq_fwd_step, ?_, by omega⟩
+  rintro ⟨g, hg⟩
+  have h0 := hg ⟨0, by decide⟩
+  have h2 := hg ⟨2, by decide⟩
+  change (0 : Fin 3) = g 1 at h0
+  change (2 : Fin 3) = g 1 at h2
+  have hEq : (0 : Fin 3) = 2 := h0.trans h2.symm
+  revert hEq
+  decide
+
+/-- Detailed balance condition with strictly positive stationary weights `π`. -/
+def DetailedBalance {n : Nat} (W : Fin n → Fin n → Nat) : Prop :=
+  ∃ π : Fin n → Nat, (∀ i, 0 < π i) ∧ (∀ i j, π i * W i j = π j * W j i)
+
+theorem detailed_balance_implies_kolmogorov_cycle {n : Nat}
+    (W : Fin n → Fin n → Nat) (hDB : DetailedBalance W) (i j k : Fin n) :
+    W i j * W j k * W k i = W i k * W k j * W j i := by
+  rcases hDB with ⟨π, hPos, hBal⟩
+  have hPos3 : 0 < π i * π j * π k :=
+    Nat.mul_pos (Nat.mul_pos (hPos i) (hPos j)) (hPos k)
+  have hij := hBal i j
+  have hjk := hBal j k
+  have hki := hBal k i
+  have hL : (π i * π j * π k) * (W i j * W j k * W k i) =
+      (π i * W i j) * (π j * W j k) * (π k * W k i) := by
+    simp only [Nat.mul_left_comm, Nat.mul_comm]
+  have hR : (π i * π j * π k) * (W i k * W k j * W j i) =
+      (π j * W j i) * (π k * W k j) * (π i * W i k) := by
+    simp only [Nat.mul_left_comm, Nat.mul_comm]
+  have hEq : (π i * W i j) * (π j * W j k) * (π k * W k i) =
+      (π j * W j i) * (π k * W k j) * (π i * W i k) := by
+    rw [hij, hjk, hki]
+  have hMul : (π i * π j * π k) * (W i j * W j k * W k i) =
+      (π i * π j * π k) * (W i k * W k j * W j i) :=
+    hL.trans (hEq.trans hR.symm)
+  exact Nat.eq_of_mul_eq_mul_left hPos3 hMul
+
+/-- Driven 3-state asymmetric ring Markov transition weights (`3` forward vs `1` backward). -/
+def ringW (i j : Fin 3) : Nat :=
+  if (i.val + 1) % 3 = j.val then 3
+  else if (i.val + 2) % 3 = j.val then 1
+  else 0
+
+/-- Time-reversed transition weights `W^T_{i,j} = W_{j,i}`. -/
+def revRingW (i j : Fin 3) : Nat :=
+  ringW j i
+
+/-- Symmetric 2-point co-occurrence count `W_{i,j} + W_{j,i}` blind to net loop current. -/
+def sym2Cooc {n : Nat} (W : Fin n → Fin n → Nat) (i j : Fin n) : Nat :=
+  W i j + W j i
+
+theorem driven_ring3_irreversible_vs_symmetric_2pt :
+    (∀ i j : Fin 3, sym2Cooc ringW i j = sym2Cooc revRingW i j) ∧
+      ringW 0 1 * ringW 1 2 * ringW 2 0 = 27 ∧
+      ringW 0 2 * ringW 2 1 * ringW 1 0 = 1 ∧
+      ¬ DetailedBalance ringW := by
+  have hSym : ∀ i j : Fin 3, sym2Cooc ringW i j = sym2Cooc revRingW i j := by decide
+  have hFwd : ringW 0 1 * ringW 1 2 * ringW 2 0 = 27 := by decide
+  have hBwd : ringW 0 2 * ringW 2 1 * ringW 1 0 = 1 := by decide
+  refine ⟨hSym, hFwd, hBwd, ?_⟩
+  intro hDB
+  have hKol := detailed_balance_implies_kolmogorov_cycle ringW hDB 0 1 2
+  rw [hFwd, hBwd] at hKol
+  revert hKol
+  decide
+
 end Info.Causal
