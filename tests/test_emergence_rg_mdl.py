@@ -203,7 +203,7 @@ class TestEmergenceRGMDL(unittest.TestCase):
         self.assertIn("findings=0", combined)
 
     def test_02_world1_ising_phase_transition_and_ranking(self) -> None:
-        self.assertEqual(self._report["n_worlds"], 13)
+        self.assertEqual(self._report["n_worlds"], 15)
         low_t = self._worlds[("world1_ising_2d", "low_T")]
         crit_tc = self._worlds[("world1_ising_2d", "critical_Tc")]
         high_t = self._worlds[("world1_ising_2d", "high_T")]
@@ -440,6 +440,48 @@ class TestEmergenceRGMDL(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertNotIn(forbidden_home, text, msg=f"Home path leak in {path}")
             self.assertNotIn(forbidden_crystal, text, msg=f"Restricted ref in {path}")
+
+    def test_09_world5_and_world6_symbolic_rg_topological_laws(self) -> None:
+        # World 5: Z4 rotor ring topological winding (all fixed-8 fail exact conservation)
+        w5 = self._worlds[("world5_z4_rotor_winding", "z4_homotopy_flips")]
+        for obs in w5["observables"]:
+            if obs["nontrivial"]:
+                self.assertGreater(obs["cons_err"], 0.0, msg=f"W5 fixed {obs['name']} shouldn't conserve")
+        self.assertEqual(w5["top_symbolic"], "SUM(WRAP_DIFF_MOD4)")
+        sym5 = {s["name"]: s for s in w5["symbolic_observables"]}
+        top5 = sym5["SUM(WRAP_DIFF_MOD4)"]
+        self.assertTrue(top5["nontrivial"])
+        self.assertTrue(top5["emergent"])
+        self.assertEqual(top5["cons_err"], 0.0)
+        self.assertEqual(top5["closure_err"], 0.0)
+        self.assertGreater(top5["mi_corr"], 2.0)
+        self.assertGreater(top5["mdl_gain_bits"], 2000.0)
+        self.assertGreater(top5["score"], sym5["SUM(ID)"]["score"])
+
+        # World 6: Spin-1 Haldane / AKLT non-local string order (all fixed-8 fail exact conservation)
+        w6 = self._worlds[("world6_haldane_string_order", "haldane_dilated_string")]
+        for obs in w6["observables"]:
+            if obs["nontrivial"]:
+                self.assertGreater(obs["cons_err"], 0.0, msg=f"W6 fixed {obs['name']} shouldn't conserve")
+        self.assertEqual(w6["top_symbolic"], "SUM(STRING_NONZERO_ALT)")
+        sym6 = {s["name"]: s for s in w6["symbolic_observables"]}
+        top6 = sym6["SUM(STRING_NONZERO_ALT)"]
+        self.assertTrue(top6["nontrivial"])
+        self.assertTrue(top6["emergent"])
+        self.assertEqual(top6["cons_err"], 0.0)
+        self.assertEqual(top6["closure_err"], 0.0)
+        self.assertGreater(top6["mi_corr"], 2.0)
+        self.assertGreater(top6["mdl_gain_bits"], 2000.0)
+        self.assertGreater(top6["score"], sym6["SUM(ID)"]["score"])
+
+        # Confirm Symbolic AST grammar preserves zero false emergence on noise & ARX wall
+        noise = self._worlds[("world3_eca_and_noise", "iid_noise_control")]
+        self.assertEqual(noise["top_symbolic"], "none")
+        self.assertEqual(noise["sym_emergent_count"], 0)
+        for wall in ("arx_r2", "arx_r3", "arx_r4"):
+            w_arx = self._worlds[("world4_arx_diffusion", wall)]
+            self.assertEqual(w_arx["top_symbolic"], "none", msg=wall)
+            self.assertEqual(w_arx["sym_emergent_count"], 0, msg=wall)
 
 
 if __name__ == "__main__":

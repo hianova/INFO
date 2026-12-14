@@ -32,6 +32,9 @@
 #define RG_MAX_SAMPLES     (RG_MAX_EPISODES * RG_MAX_STEPS)
 #define RG_MAX_BINS        32U
 #define RG_OBS_COUNT       8U
+#define RG_SYM_KERNELS     8U
+#define RG_SYM_AGGS        3U
+#define RG_SYM_CAND_COUNT  (RG_SYM_KERNELS * RG_SYM_AGGS)
 #define RG_SHUF_TRIALS     4U
 #define RG_HASH_CAP        4096U
 #define RG_MODEL_OVERHEAD  32.0
@@ -86,6 +89,38 @@ typedef struct {
     bool emergent;
 } obs_score_t;
 
+typedef enum {
+    SYM_K_CONST_ZERO = 0,
+    SYM_K_ID = 1,
+    SYM_K_STAGGERED = 2,
+    SYM_K_DIFF_NN = 3,
+    SYM_K_WRAP_DIFF_MOD4 = 4,
+    SYM_K_PROD_NN = 5,
+    SYM_K_NEQ_NN = 6,
+    SYM_K_STRING_NONZERO_ALT = 7
+} sym_kernel_t;
+
+typedef enum {
+    SYM_A_SUM = 0,
+    SYM_A_ABS_SUM = 1,
+    SYM_A_XOR_MOD2 = 2
+} sym_agg_t;
+
+typedef struct {
+    sym_kernel_t kernel;
+    sym_agg_t agg;
+    const char *name;
+    double ast_desc_bits;
+    double h_m;
+    double closure_err;
+    double cons_err;
+    double mi_corr;
+    double mdl_gain_bits;
+    double score;
+    bool nontrivial;
+    bool emergent;
+} sym_score_t;
+
 typedef struct {
     const char *world_name;
     const char *regime_name;
@@ -105,6 +140,9 @@ typedef struct {
     uint32_t emergent_count;
     uint32_t top_obs_idx;
     obs_score_t obs[RG_OBS_COUNT];
+    uint32_t sym_emergent_count;
+    uint32_t top_sym_idx;
+    sym_score_t sym[RG_SYM_CAND_COUNT];
 } world_result_t;
 
 typedef struct {
@@ -360,6 +398,141 @@ static void eval_observable(obs_id_t id, const uint8_t *x, uint32_t w, uint32_t 
 
     default:
         break;
+    }
+
+    *out_raw = raw;
+    *out_bin = bin;
+}
+
+static int64_t sym_wrap_diff_mod4(uint8_t a, uint8_t b) {
+    int32_t d = (int32_t)(b & 3U) - (int32_t)(a & 3U);
+    int32_t m = ((d % 4) + 4) % 4;
+    if (m == 3) {
+        return -1;
+    }
+    if (m == 2) {
+        return 2;
+    }
+    return (int64_t)m;
+}
+
+static int64_t sym_decode_spin1(uint8_t code) {
+    /* Map {0 -> 0, 1 -> +1, 2 -> -1} (and >=3 -> 0) for spin-1 / Haldane chains */
+    uint8_t c = code % 3U;
+    if (c == 1U) {
+        return 1;
+    }
+    if (c == 2U) {
+        return -1;
+    }
+    return 0;
+}
+
+static void eval_symbolic_ast(sym_kernel_t kern, sym_agg_t agg, const uint8_t *x, uint32_t n,
+                              int64_t *out_raw, uint32_t *out_bin) {
+    int64_t vals[RG_MAX_N];
+    int64_t vmin = 0;
+    int64_t vmax = 0;
+    uint32_t nonzero_prefix = 0U;
+
+    for (uint32_t i = 0U; i < n; i++) {
+        uint32_t inxt = (i + 1U < n) ? (i + 1U) : 0U;
+        int64_t v = 0;
+        switch (kern) {
+        case SYM_K_CONST_ZERO:
+            v = 0;
+            vmin = 0;
+            vmax = 0;
+            break;
+        case SYM_K_ID:
+            v = (int64_t)x[i];
+            vmin = 0;
+            vmax = (int64_t)(n * 3U);
+            break;
+        case SYM_K_STAGGERED:
+            v = ((i & 1U) != 0U) ? (int64_t)x[i] : -(int64_t)x[i];
+            vmin = -(int64_t)(n * 2U);
+            vmax = (int64_t)(n * 2U);
+            break;
+        case SYM_K_DIFF_NN:
+            v = (int64_t)x[inxt] - (int64_t)x[i];
+            vmin = -(int64_t)(n * 2U);
+            vmax = (int64_t)(n * 2U);
+            break;
+        case SYM_K_WRAP_DIFF_MOD4:
+            v = sym_wrap_diff_mod4(x[i], x[inxt]);
+            vmin = -(int64_t)n;
+            vmax = (int64_t)n;
+            break;
+        case SYM_K_PROD_NN: {
+            int64_t s0 = (x[i] != 0U) ? 1 : -1;
+            int64_t s1 = (x[inxt] != 0U) ? 1 : -1;
+            v = s0 * s1;
+            vmin = -(int64_t)n;
+            vmax = (int64_t)n;
+            break;
+        }
+        case SYM_K_NEQ_NN:
+            v = (x[i] != x[inxt]) ? 1 : 0;
+            vmin = 0;
+            vmax = (int64_t)n;
+            break;
+        case SYM_K_STRING_NONZERO_ALT: {
+            int64_t sp = sym_decode_spin1(x[i]);
+            if (sp != 0) {
+                v = ((nonzero_prefix & 1U) == 0U) ? sp : -sp;
+                nonzero_prefix++;
+            } else {
+                v = 0;
+            }
+            vmin = -(int64_t)n;
+            vmax = (int64_t)n;
+            break;
+        }
+        default:
+            v = 0;
+            break;
+        }
+        vals[i] = v;
+    }
+
+    int64_t raw = 0;
+    uint32_t bin = 0U;
+    if (agg == SYM_A_SUM) {
+        for (uint32_t i = 0U; i < n; i++) {
+            raw += vals[i];
+        }
+        if (kern == SYM_K_WRAP_DIFF_MOD4) {
+            /* Winding number Q = (1/4) * sum wrap4(diff) */
+            raw >>= 2U;
+            int64_t qmax = (int64_t)(n >> 2U);
+            if (qmax < 1) {
+                qmax = 1;
+            }
+            bin = clamp_bin(raw + qmax, 2 * qmax, 16U);
+        } else if (vmax > vmin) {
+            bin = clamp_bin(raw - vmin, vmax - vmin, 16U);
+        }
+    } else if (agg == SYM_A_ABS_SUM) {
+        int64_t s = 0;
+        for (uint32_t i = 0U; i < n; i++) {
+            s += vals[i];
+        }
+        raw = (s >= 0) ? s : -s;
+        int64_t amax = (vmax > 0) ? vmax : ((vmin < 0) ? -vmin : (int64_t)n);
+        if (amax < 1) {
+            amax = 1;
+        }
+        bin = clamp_bin(raw, amax, 16U);
+    } else {
+        uint32_t xp = 0U;
+        for (uint32_t i = 0U; i < n; i++) {
+            uint32_t b = (uint32_t)(vals[i] & 1);
+            xp = (xp & ~((uint32_t)1U << (i % 3U))) |
+                 (((xp >> (i % 3U)) ^ b) << (i % 3U));
+        }
+        raw = (int64_t)xp;
+        bin = xp & 7U;
     }
 
     *out_raw = raw;
@@ -721,6 +894,114 @@ static void analyze_dataset(engine_scratch_t *sc, const char *world_name, const 
     }
 
     out->top_obs_idx = best_idx;
+
+    /* Open-ended Symbolic RG AST Grammar Search (with AST complexity penalty L(AST)) */
+    static const char *const G_SYM_NAMES[RG_SYM_CAND_COUNT] = {
+        "SUM(CONST_ZERO)",        "ABS(CONST_ZERO)",        "XOR3(CONST_ZERO)",
+        "SUM(ID)",                "ABS(ID)",                "XOR3(ID)",
+        "SUM(STAGGERED)",         "ABS(STAGGERED)",         "XOR3(STAGGERED)",
+        "SUM(DIFF_NN)",           "ABS(DIFF_NN)",           "XOR3(DIFF_NN)",
+        "SUM(WRAP_DIFF_MOD4)",    "ABS(WRAP_DIFF_MOD4)",    "XOR3(WRAP_DIFF_MOD4)",
+        "SUM(PROD_NN)",           "ABS(PROD_NN)",           "XOR3(PROD_NN)",
+        "SUM(NEQ_NN)",            "ABS(NEQ_NN)",            "XOR3(NEQ_NN)",
+        "SUM(STRING_NONZERO_ALT)","ABS(STRING_NONZERO_ALT)","XOR3(STRING_NONZERO_ALT)"
+    };
+    static const double G_SYM_AST_BITS[RG_SYM_KERNELS] = {
+        2.0,  /* CONST_ZERO */
+        6.0,  /* ID */
+        8.0,  /* STAGGERED */
+        9.0,  /* DIFF_NN */
+        12.0, /* WRAP_DIFF_MOD4 */
+        9.0,  /* PROD_NN */
+        8.0,  /* NEQ_NN */
+        14.0  /* STRING_NONZERO_ALT */
+    };
+
+    double best_sym_score = -1e18;
+    uint32_t best_sym_idx = 0U;
+
+    for (uint32_t ki = 0U; ki < RG_SYM_KERNELS; ki++) {
+        for (uint32_t ai = 0U; ai < RG_SYM_AGGS; ai++) {
+            uint32_t idx = ki * RG_SYM_AGGS + ai;
+            sym_score_t *ss = &out->sym[idx];
+            ss->kernel = (sym_kernel_t)ki;
+            ss->agg = (sym_agg_t)ai;
+            ss->name = G_SYM_NAMES[idx];
+            ss->ast_desc_bits = G_SYM_AST_BITS[ki] + ((ai == SYM_A_SUM) ? 2.0 : 4.0);
+
+            double abs_diff_sum = 0.0;
+            for (uint32_t i = 0U; i < count; i++) {
+                eval_symbolic_ast((sym_kernel_t)ki, (sym_agg_t)ai, sc->ds.x_cur[i], n,
+                                  &sc->raw_cur[i], &sc->bin_cur[i]);
+                eval_symbolic_ast((sym_kernel_t)ki, (sym_agg_t)ai, sc->ds.x_nxt[i], n,
+                                  &sc->raw_nxt[i], &sc->bin_nxt[i]);
+
+                int64_t diff = sc->raw_nxt[i] - sc->raw_cur[i];
+                abs_diff_sum += (diff >= 0) ? (double)diff : (double)(-diff);
+                sc->macro_bytes[i] = (uint8_t)(sc->bin_cur[i] & 0xFFU);
+            }
+            ss->cons_err = abs_diff_sum * inv_c;
+
+            double ha = 0.0, hb = 0.0, h_given_m = 0.0, mi_raw = 0.0;
+            compute_joint_entropies(sc->bin_cur, sc->bin_nxt, count, &ha, &hb, &h_given_m, &mi_raw);
+            ss->h_m = ha;
+
+            double h_given_x = compute_micro_cond_entropy(sc, count);
+            double cerr = h_given_m - h_given_x;
+            ss->closure_err = (cerr > 0.0) ? cerr : 0.0;
+
+            double mi_perm_sum = 0.0;
+            uint64_t perm_rng = UINT64_C(0x53594D5247303031) ^ ((uint64_t)idx << 32U) ^
+                                (uint64_t)count;
+            for (uint32_t tr = 0U; tr < RG_SHUF_TRIALS; tr++) {
+                for (uint32_t i = 0U; i < count; i++) {
+                    sc->bin_perm[i] = sc->bin_nxt[i];
+                }
+                for (uint32_t i = count - 1U; i > 0U; i--) {
+                    uint32_t j = (uint32_t)(splitmix64_step(&perm_rng) % (uint64_t)(i + 1U));
+                    uint32_t tmp = sc->bin_perm[i];
+                    sc->bin_perm[i] = sc->bin_perm[j];
+                    sc->bin_perm[j] = tmp;
+                }
+                double pa = 0.0, pb = 0.0, pc = 0.0, pmi = 0.0;
+                compute_joint_entropies(sc->bin_cur, sc->bin_perm, count, &pa, &pb, &pc, &pmi);
+                mi_perm_sum += pmi;
+            }
+            double mi_c = mi_raw - (mi_perm_sum / (double)RG_SHUF_TRIALS);
+            ss->mi_corr = (mi_c > 0.0) ? mi_c : 0.0;
+
+            for (uint32_t i = 0U; i < count; i++) {
+                sc->shuf_bytes[i] = (uint8_t)(sc->bin_perm[i] & 0xFFU);
+            }
+            info_fast_mdl_t fm_macro, fm_shuf;
+            info_eval_fast_mdl(&sc->ws, sc->macro_bytes, count, &fm_macro);
+            info_eval_fast_mdl(&sc->ws, sc->shuf_bytes, count, &fm_shuf);
+            double macro_bits = (double)fm_macro.total_bits_q12 / 4096.0;
+            double shuf_bits = (double)fm_shuf.total_bits_q12 / 4096.0;
+
+            ss->nontrivial = (ss->h_m > 0.01) && (ss->mi_corr > RG_MI_MIN_BITS);
+            if (!ss->nontrivial) {
+                ss->mdl_gain_bits = -RG_MODEL_OVERHEAD - ss->ast_desc_bits;
+            } else {
+                double temporal_savings = shuf_bits - macro_bits;
+                double causal_bits = ss->mi_corr * (double)count * 0.25;
+                ss->mdl_gain_bits = temporal_savings + causal_bits - RG_MODEL_OVERHEAD - ss->ast_desc_bits;
+            }
+            ss->emergent = ss->nontrivial && (ss->mdl_gain_bits > RG_GAIN_MIN_BITS);
+            if (ss->emergent) {
+                out->sym_emergent_count++;
+            }
+            ss->score = ss->nontrivial
+                            ? (ss->mdl_gain_bits + 200.0 * ss->mi_corr - 120.0 * ss->closure_err -
+                               40.0 * ss->cons_err - ss->ast_desc_bits)
+                            : -1e9;
+            if (ss->score > best_sym_score) {
+                best_sym_score = ss->score;
+                best_sym_idx = idx;
+            }
+        }
+    }
+    out->top_sym_idx = best_sym_idx;
 }
 
 /* ============================================================================
@@ -1043,6 +1324,116 @@ static void gen_world4_arx(traj_dataset_t *ds, uint32_t rounds, uint64_t seed) {
     }
 }
 
+static void gen_world5_z4_rotor(traj_dataset_t *ds, uint64_t seed) {
+    ds->w = 16U;
+    ds->h = 1U;
+    ds->n = 16U;
+    ds->episodes = RG_MAX_EPISODES;
+    ds->steps = RG_MAX_STEPS;
+    ds->count = ds->episodes * ds->steps;
+
+    uint64_t rng = seed;
+    uint8_t cur[16];
+
+    for (uint32_t ep = 0U; ep < ds->episodes; ep++) {
+        /* Vary winding target Q in {-2, -1, 0, +1, +2} across episodes */
+        int32_t q = (int32_t)(ep % 5U) - 2;
+        int32_t total_steps = 4 * q; /* in {-8, -4, 0, +4, +8} */
+        cur[0] = (uint8_t)(ep & 3U);
+        for (uint32_t i = 0U; i < 15U; i++) {
+            int32_t step = 0;
+            if (total_steps > 0 && i < (uint32_t)total_steps) {
+                step = 1;
+            } else if (total_steps < 0 && i < (uint32_t)(-total_steps)) {
+                step = -1;
+            }
+            cur[i + 1U] = (uint8_t)(((int32_t)cur[i] + step + 4) & 3);
+        }
+
+        /* Homotopy-preserving warmup + trajectory: flip +-1 mod 4 iff diffs remain in {-1,0,+1} */
+        uint32_t total_updates = ds->steps + 8U;
+        for (uint32_t st = 0U; st < total_updates; st++) {
+            size_t row = (st >= 8U) ? ((size_t)ep * (size_t)ds->steps + (size_t)(st - 8U)) : 0U;
+            if (st >= 8U) {
+                memcpy(ds->x_cur[row], cur, 16U);
+            }
+            for (uint32_t att = 0U; att < 32U; att++) {
+                uint32_t idx = (uint32_t)(splitmix64_step(&rng) & UINT64_C(15));
+                uint32_t il = (idx > 0U) ? (idx - 1U) : 15U;
+                uint32_t ir = (idx < 15U) ? (idx + 1U) : 0U;
+                uint32_t delta = ((splitmix64_step(&rng) & UINT64_C(1)) != UINT64_C(0)) ? 1U : 3U;
+                uint8_t cand = (uint8_t)((cur[idx] + delta) & 3U);
+                int64_t dl = sym_wrap_diff_mod4(cur[il], cand);
+                int64_t dr = sym_wrap_diff_mod4(cand, cur[ir]);
+                if (dl >= -1 && dl <= 1 && dr >= -1 && dr <= 1) {
+                    cur[idx] = cand;
+                }
+            }
+            if (st >= 8U) {
+                memcpy(ds->x_nxt[row], cur, 16U);
+            }
+        }
+    }
+}
+
+static void gen_world6_haldane_string(traj_dataset_t *ds, uint64_t seed) {
+    /* Encode spin-1 s_i in {0, +1, -1} as {0, 1, 2} on L=16 chain.
+     * Local (0,0) <-> (+1,+1)/(-1,-1) pair creation/annihilation & zero-hopping (s,0)<->(0,s)
+     * scramble magnetization, staggered sum, NN corr, domain walls, and XOR parity, while
+     * exactly conserving the non-local string order Q_str = sum (-1)^{prefix_nonzero(i)} * s_i. */
+    ds->w = 16U;
+    ds->h = 1U;
+    ds->n = 16U;
+    ds->episodes = RG_MAX_EPISODES;
+    ds->steps = RG_MAX_STEPS;
+    ds->count = ds->episodes * ds->steps;
+
+    uint64_t rng = seed;
+    uint8_t cur[16];
+
+    for (uint32_t ep = 0U; ep < ds->episodes; ep++) {
+        memset(cur, 0, sizeof(cur));
+        /* Pick target topological string charge in {-4, -2, 0, +2, +4, +6} */
+        static const int32_t Q_TARGETS[6] = {-4, -2, 0, 2, 4, 6};
+        int32_t qt = Q_TARGETS[ep % 6U];
+        uint32_t pairs = (qt >= 0) ? (uint32_t)(qt >> 1) : (uint32_t)((-qt) >> 1);
+        for (uint32_t k = 0U; k < pairs && (2U * k + 1U) < 16U; k++) {
+            cur[2U * k] = (qt >= 0) ? 1U : 2U;     /* (+1, -1) gives +2; (-1, +1) gives -2 */
+            cur[2U * k + 1U] = (qt >= 0) ? 2U : 1U;
+        }
+
+        uint32_t total_steps = ds->steps + 8U;
+        for (uint32_t st = 0U; st < total_steps; st++) {
+            size_t row = (st >= 8U) ? ((size_t)ep * (size_t)ds->steps + (size_t)(st - 8U)) : 0U;
+            if (st >= 8U) {
+                memcpy(ds->x_cur[row], cur, 16U);
+            }
+            for (uint32_t att = 0U; att < 32U; att++) {
+                uint32_t idx = (uint32_t)(splitmix64_step(&rng) % UINT64_C(15));
+                uint8_t a = cur[idx];
+                uint8_t b = cur[idx + 1U];
+                if ((a == 0U && b != 0U) || (a != 0U && b == 0U)) {
+                    /* Zero-hopping (s, 0) <-> (0, s) */
+                    cur[idx] = b;
+                    cur[idx + 1U] = a;
+                } else if (a == 0U && b == 0U) {
+                    /* Create (+1,+1) or (-1,-1) domain defect pair preserving string charge */
+                    uint8_t val = ((splitmix64_step(&rng) & UINT64_C(1)) != UINT64_C(0)) ? 1U : 2U;
+                    cur[idx] = val;
+                    cur[idx + 1U] = val;
+                } else if (a == b) {
+                    /* Annihilate (+1,+1) or (-1,-1) defect pair back to (0,0) */
+                    cur[idx] = 0U;
+                    cur[idx + 1U] = 0U;
+                }
+            }
+            if (st >= 8U) {
+                memcpy(ds->x_nxt[row], cur, 16U);
+            }
+        }
+    }
+}
+
 /* ============================================================================
  * JSON Report & SOUND audit-spec Bundle Emitters
  * ============================================================================ */
@@ -1093,6 +1484,24 @@ static bool write_discovery_json(const char *path, const world_result_t *worlds,
                     o->mdl_shuf_bits, o->mdl_dualbasis_ratio, o->mdl_gain_bits, o->rg_stability,
                     o->nontrivial ? "true" : "false", o->emergent ? "true" : "false", o->score,
                     (oi + 1U < RG_OBS_COUNT) ? "," : "");
+        }
+        fprintf(fp, "      ],\n");
+        const sym_score_t *top_s = &w->sym[w->top_sym_idx];
+        fprintf(fp, "      \"sym_emergent_count\": %u,\n", w->sym_emergent_count);
+        fprintf(fp, "      \"top_symbolic\": \"%s\",\n",
+                (w->sym_emergent_count > 0U) ? top_s->name : "none");
+        fprintf(fp, "      \"symbolic_observables\": [\n");
+        for (uint32_t si = 0U; si < RG_SYM_CAND_COUNT; si++) {
+            const sym_score_t *s = &w->sym[si];
+            fprintf(fp,
+                    "        {\"name\": \"%s\", \"ast_desc_bits\": %.2f, \"h_m\": %.6f, "
+                    "\"closure_err\": %.6f, \"cons_err\": %.6f, \"mi_corr\": %.6f, "
+                    "\"mdl_gain_bits\": %.4f, \"nontrivial\": %s, \"emergent\": %s, "
+                    "\"score\": %.4f}%s\n",
+                    s->name, s->ast_desc_bits, s->h_m, s->closure_err, s->cons_err,
+                    s->mi_corr, s->mdl_gain_bits, s->nontrivial ? "true" : "false",
+                    s->emergent ? "true" : "false", s->score,
+                    (si + 1U < RG_SYM_CAND_COUNT) ? "," : "");
         }
         fprintf(fp, "      ]\n");
         fprintf(fp, "    }%s\n", (wi + 1U < n_worlds) ? "," : "");
@@ -1161,6 +1570,7 @@ static bool emit_faithful_sound_json(const char *path, const world_result_t *w) 
      * 3: rule184, 4: margolus
      * 5: rule90, 6: rule110, 7: iid_noise
      * 8..12: arx r=0..4
+     * 13: z4_rotor_winding, 14: haldane_string_order
      */
     bool w1_ising_ok = (w[0].obs[OBS_SUM_BODY1].emergent && w[1].obs[OBS_SUM_BODY1].emergent &&
                         w[1].obs[OBS_NN_CORR_BODY2].emergent &&
@@ -1176,11 +1586,20 @@ static bool emit_faithful_sound_json(const char *path, const world_result_t *w) 
     bool w3_r90_ok = (w[5].obs[OBS_XOR_PARITY].emergent && w[5].obs[OBS_XOR_PARITY].cons_err == 0.0 &&
                       w[5].obs[OBS_XOR_PARITY].closure_err == 0.0);
     bool w3_r110_ok = (w[6].emergent_count > 0U && w[6].obs[w[6].top_obs_idx].mi_corr > RG_MI_MIN_BITS);
-    bool w3_noise_ok = (w[7].emergent_count == 0U);
+    bool w3_noise_ok = (w[7].emergent_count == 0U && w[7].sym_emergent_count == 0U);
     bool w4_arx_ok = (w[8].obs[OBS_SUM_BODY1].emergent && w[9].emergent_count > 0U &&
                       w[11].emergent_count == 0U && w[12].emergent_count == 0U);
 
-    sound_claim_entry_t entries[7] = {
+    uint32_t idx_wrap4 = (uint32_t)SYM_K_WRAP_DIFF_MOD4 * RG_SYM_AGGS + (uint32_t)SYM_A_SUM;
+    uint32_t idx_str = (uint32_t)SYM_K_STRING_NONZERO_ALT * RG_SYM_AGGS + (uint32_t)SYM_A_SUM;
+    bool w5_rotor_ok = (w[13].top_sym_idx == idx_wrap4 && w[13].sym[idx_wrap4].emergent &&
+                        w[13].sym[idx_wrap4].cons_err == 0.0 &&
+                        w[13].sym[idx_wrap4].closure_err == 0.0);
+    bool w6_haldane_ok = (w[14].top_sym_idx == idx_str && w[14].sym[idx_str].emergent &&
+                          w[14].sym[idx_str].cons_err == 0.0 &&
+                          w[14].sym[idx_str].closure_err == 0.0);
+
+    sound_claim_entry_t entries[9] = {
         {"ising_critical_emergence", w1_ising_ok, w1_ising_ok, w1_ising_ok,
          w1_ising_ok ? w[1].emergent_count : 0U},
         {"rule184_particle_conservation", w2_r184_ok, w2_r184_ok, w2_r184_ok,
@@ -1194,9 +1613,13 @@ static bool emit_faithful_sound_json(const char *path, const world_result_t *w) 
         {"iid_noise_zero_false_emergence", w3_noise_ok, w3_noise_ok, w3_noise_ok,
          w3_noise_ok ? 1U : 0U},
         {"arx_diffusion_wall_collapse", w4_arx_ok, w4_arx_ok, w4_arx_ok,
-         w4_arx_ok ? 1U : 0U}
+         w4_arx_ok ? 1U : 0U},
+        {"z4_rotor_topological_winding", w5_rotor_ok, w5_rotor_ok, w5_rotor_ok,
+         w5_rotor_ok ? 1U : 0U},
+        {"haldane_aklt_string_order", w6_haldane_ok, w6_haldane_ok, w6_haldane_ok,
+         w6_haldane_ok ? 1U : 0U}
     };
-    return write_sound_spec_bundle(path, UINT64_C(0x454D455247453031), entries, 7U);
+    return write_sound_spec_bundle(path, UINT64_C(0x454D455247453031), entries, 9U);
 }
 
 static bool emit_cheat_sound_json(const char *path, const world_result_t *w) {
@@ -1241,7 +1664,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    world_result_t worlds[13];
+    world_result_t worlds[15];
     uint32_t nw = 0U;
 
     /* World 1: 2D Ising Glauber 8x8 at T in {1.5, 2.27, 3.5} */
@@ -1282,14 +1705,24 @@ int main(int argc, char **argv) {
         analyze_dataset(sc, "world4_arx_diffusion", arx_names[r], (double)r, &worlds[nw++]);
     }
 
+    /* World 5: Z_4 Rotor Ring Topological Winding (local flips, zero vortex jumps) */
+    gen_world5_z4_rotor(&sc->ds, UINT64_C(0x24040001));
+    analyze_dataset(sc, "world5_z4_rotor_winding", "z4_homotopy_flips", 4.0, &worlds[nw++]);
+
+    /* World 6: Spin-1 Haldane / AKLT Chain Non-Local String Order */
+    gen_world6_haldane_string(&sc->ds, UINT64_C(0x414B4C54));
+    analyze_dataset(sc, "world6_haldane_string_order", "haldane_dilated_string", 1.0, &worlds[nw++]);
+
     for (uint32_t i = 0U; i < nw; i++) {
         const world_result_t *w = &worlds[i];
         const obs_score_t *top = &w->obs[w->top_obs_idx];
         const char *top_name = (w->emergent_count > 0U) ? top->name : "none";
-        printf("[rg-mdl] %-20s %-18s top=%-14s emergent=%u I=%.3f cons=%.3f clos=%.3f "
+        const sym_score_t *tops = &w->sym[w->top_sym_idx];
+        const char *tops_name = (w->sym_emergent_count > 0U) ? tops->name : "none";
+        printf("[rg-mdl] %-27s %-22s top=%-14s sym=%-22s I_sym=%.3f cons=%.3f clos=%.3f "
                "gain=%.1fb chi=%.3f\n",
-               w->world_name, w->regime_name, top_name, w->emergent_count, top->mi_corr,
-               top->cons_err, top->closure_err, top->mdl_gain_bits, w->susceptibility);
+               w->world_name, w->regime_name, top_name, tops_name, tops->mi_corr,
+               tops->cons_err, tops->closure_err, tops->mdl_gain_bits, w->susceptibility);
     }
 
     if (json_path != NULL && !write_discovery_json(json_path, worlds, nw)) {
