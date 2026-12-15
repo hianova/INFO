@@ -3839,3 +3839,139 @@ void info_eval_numeric_mdl(info_codec_ws_t *ws, const int64_t *vals, size_t n, u
         out->orig_bytes = ((uint64_t)n) << 3U;
     }
 }
+
+static uint32_t info_u64_bitlen(uint64_t v) {
+    uint32_t bits = UINT32_C(0);
+    while (v != UINT64_C(0)) {
+        v >>= 1U;
+        bits++;
+    }
+    return bits;
+}
+
+static uint64_t info_i64_abs_u64(int64_t v) {
+    uint64_t u = (uint64_t)v;
+    return (v < 0) ? (UINT64_C(0) - u) : u;
+}
+
+static uint64_t info_i64_abs_diff_u64(int64_t a, int64_t b) {
+    uint64_t ua = (uint64_t)a;
+    uint64_t ub = (uint64_t)b;
+    return (a >= b) ? (ua - ub) : (ub - ua);
+}
+
+void info_distill_mdl_spec(const info_mdl_sample_t *samples, uint32_t count,
+                           uint64_t switch_penalty_q12, uint64_t novel_thresh_q12,
+                           info_mdl_spec_t *out) {
+    if (out == NULL) {
+        return;
+    }
+    info_zero_bytes(out, sizeof(*out));
+    if (samples == NULL || count == UINT32_C(0)) {
+        return;
+    }
+
+    out->raw_samples = count;
+    uint64_t penalty =
+        (switch_penalty_q12 > UINT64_C(0)) ? switch_penalty_q12 : (UINT64_C(12) << 12U);
+
+    uint64_t raw_bits_q12 = UINT64_C(0);
+    uint64_t event_sum_bits_q12 = UINT64_C(0);
+    uint64_t residual_bits_q12 = UINT64_C(0);
+
+    /* Open initial event at sample 0 */
+    info_mdl_event_t *cur = &out->events[0];
+    cur->start_idx = samples[0].idx;
+    cur->end_idx = samples[0].idx;
+    cur->count = UINT32_C(1);
+    cur->regime = samples[0].regime;
+    cur->peak_signal_q16 = samples[0].signal_q16;
+    cur->peak_aux_q16 = samples[0].aux_q16;
+    uint32_t init_sig_b = info_u64_bitlen(info_i64_abs_u64(samples[0].signal_q16) >> 10U);
+    uint32_t init_aux_b = info_u64_bitlen(info_i64_abs_u64(samples[0].aux_q16) >> 10U);
+    uint64_t init_step_bits =
+        ((uint64_t)(UINT32_C(8) + UINT32_C(2) * init_sig_b + UINT32_C(2) * init_aux_b)) << 12U;
+    cur->segment_bits_q12 = UINT64_C(2) << 12U;
+    cur->surprise_bits_q12 = UINT64_C(0);
+    raw_bits_q12 += init_step_bits;
+    out->num_events = UINT32_C(1);
+
+    int64_t prev_sig = samples[0].signal_q16;
+    int64_t prev_aux = samples[0].aux_q16;
+
+    for (uint32_t i = UINT32_C(1); i < count; i++) {
+        uint64_t d_sig = info_i64_abs_diff_u64(samples[i].signal_q16, prev_sig);
+        uint64_t d_aux = info_i64_abs_diff_u64(samples[i].aux_q16, prev_aux);
+        uint32_t sig_b = info_u64_bitlen(d_sig >> 10U);
+        uint32_t aux_b = info_u64_bitlen(d_aux >> 10U);
+
+        raw_bits_q12 += ((uint64_t)(UINT32_C(8) + UINT32_C(2) * sig_b + UINT32_C(2) * aux_b))
+                        << 12U;
+
+        uint64_t step_surprise_q12 = ((uint64_t)(sig_b + aux_b)) << 12U;
+        uint64_t base_step_q12 = UINT64_C(2) << 12U;
+        uint64_t residual_step_q12 =
+            (step_surprise_q12 > base_step_q12) ? (step_surprise_q12 - base_step_q12) : UINT64_C(0);
+
+        bool regime_changed = (samples[i].regime != cur->regime);
+        bool surprise_split = (step_surprise_q12 > penalty) && (cur->count >= UINT32_C(2));
+
+        if ((regime_changed || surprise_split) && out->num_events < INFO_MDL_SPEC_MAX_EVENTS) {
+            if (regime_changed) {
+                out->regime_switches++;
+            }
+            cur = &out->events[out->num_events];
+            out->num_events++;
+            cur->start_idx = samples[i].idx;
+            cur->end_idx = samples[i].idx;
+            cur->count = UINT32_C(1);
+            cur->regime = samples[i].regime;
+            cur->peak_signal_q16 = samples[i].signal_q16;
+            cur->peak_aux_q16 = samples[i].aux_q16;
+            cur->segment_bits_q12 = base_step_q12;
+            cur->surprise_bits_q12 = UINT64_C(0);
+        } else {
+            cur->end_idx = samples[i].idx;
+            cur->count++;
+            if (info_i64_abs_u64(samples[i].signal_q16) > info_i64_abs_u64(cur->peak_signal_q16)) {
+                cur->peak_signal_q16 = samples[i].signal_q16;
+            }
+            if (samples[i].aux_q16 > cur->peak_aux_q16) {
+                cur->peak_aux_q16 = samples[i].aux_q16;
+            }
+            cur->segment_bits_q12 += base_step_q12 + residual_step_q12;
+            cur->surprise_bits_q12 += residual_step_q12;
+        }
+        prev_sig = samples[i].signal_q16;
+        prev_aux = samples[i].aux_q16;
+    }
+
+    for (uint32_t e = UINT32_C(0); e < out->num_events; e++) {
+        event_sum_bits_q12 += out->events[e].segment_bits_q12 + penalty;
+        residual_bits_q12 += out->events[e].surprise_bits_q12;
+    }
+
+    out->raw_bits_q12 = raw_bits_q12;
+    out->distilled_bits_q12 = event_sum_bits_q12;
+    out->mdl_gain_bits_q12 = info_u64_to_i64(raw_bits_q12 - event_sum_bits_q12);
+    out->residual_bits_q12 = residual_bits_q12;
+    out->novel_residual = (novel_thresh_q12 > UINT64_C(0) && residual_bits_q12 > novel_thresh_q12)
+                              ? UINT32_C(1)
+                              : UINT32_C(0);
+
+    uint64_t mh = INFO_FNV1A_OFFSET;
+    mh = info_fnv1a_u64(mh, (uint64_t)out->raw_samples);
+    mh = info_fnv1a_u64(mh, (uint64_t)out->num_events);
+    mh = info_fnv1a_u64(mh, (uint64_t)out->regime_switches);
+    mh = info_fnv1a_u64(mh, out->distilled_bits_q12);
+    mh = info_fnv1a_u64(mh, out->residual_bits_q12);
+    for (uint32_t e = UINT32_C(0); e < out->num_events; e++) {
+        const info_mdl_event_t *ev = &out->events[e];
+        mh = info_fnv1a_u64(mh, (uint64_t)ev->start_idx);
+        mh = info_fnv1a_u64(mh, (uint64_t)ev->end_idx);
+        mh = info_fnv1a_u64(mh, (uint64_t)ev->regime);
+        mh = info_fnv1a_u64(mh, (uint64_t)ev->peak_signal_q16);
+        mh = info_fnv1a_u64(mh, (uint64_t)ev->peak_aux_q16);
+    }
+    out->spec_merkle = mh;
+}

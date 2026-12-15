@@ -464,6 +464,47 @@ size_t info_numeric_delta_decode(const uint8_t *src, size_t src_len, int64_t *ds
 void info_eval_numeric_mdl(info_codec_ws_t *ws, const int64_t *vals, size_t n, uint32_t fast_mode,
                            uint8_t *scratch, size_t scratch_cap, info_stream_eval_t *out);
 
+/* ============================================================================
+ * Domain-Agnostic Ring-0 MDL Change-Point Spec Distiller
+ * ============================================================================ */
+
+#define INFO_MDL_SPEC_MAX_EVENTS UINT32_C(64)
+
+typedef struct {
+    uint32_t idx;
+    uint32_t regime;
+    int64_t signal_q16;
+    int64_t aux_q16;
+} info_mdl_sample_t;
+
+typedef struct {
+    uint32_t start_idx;
+    uint32_t end_idx;
+    uint32_t count;
+    uint32_t regime;
+    int64_t peak_signal_q16;
+    int64_t peak_aux_q16;
+    uint64_t segment_bits_q12;
+    uint64_t surprise_bits_q12;
+} info_mdl_event_t;
+
+typedef struct {
+    uint32_t raw_samples;
+    uint32_t num_events;
+    uint32_t regime_switches;
+    uint32_t novel_residual;
+    uint64_t raw_bits_q12;
+    uint64_t distilled_bits_q12;
+    int64_t mdl_gain_bits_q12;
+    uint64_t residual_bits_q12;
+    uint64_t spec_merkle;
+    info_mdl_event_t events[INFO_MDL_SPEC_MAX_EVENTS];
+} info_mdl_spec_t;
+
+void info_distill_mdl_spec(const info_mdl_sample_t *samples, uint32_t count,
+                           uint64_t switch_penalty_q12, uint64_t novel_thresh_q12,
+                           info_mdl_spec_t *out);
+
 #ifdef __cplusplus
 }
 #endif

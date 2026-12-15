@@ -14,6 +14,8 @@ static info_hutter_ws_t g_hutter_ws;
 static info_hutter_state_t g_hutter_st;
 static info_cert_ws_t g_cert_ws;
 static info_alpha_ws_t g_alpha_ws;
+static info_mdl_sample_t g_mdl_samples[8192];
+static info_mdl_spec_t g_mdl_spec;
 static uint8_t g_buf_a[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_b[INFO_CLI_MAX_BYTES + 1024U];
 static uint8_t g_buf_c[INFO_CLI_MAX_BYTES + 1024U];
@@ -1123,6 +1125,49 @@ static uint32_t test_t22_superposition_storage(void) {
     return (info_superpos_ml_ring0_selftest() == 0) ? UINT32_C(0) : UINT32_C(1);
 }
 
+static uint32_t test_t23_distill_mdl_spec(void) {
+    uint32_t fails = UINT32_C(0);
+    /* Phase 1: 40 samples regime 0 (static), Phase 2: 40 regime 1 (freeFall), Phase 3: 40 regime 2
+     */
+    for (uint32_t i = UINT32_C(0); i < UINT32_C(120); i++) {
+        g_mdl_samples[i].idx = i;
+        if (i < UINT32_C(40)) {
+            g_mdl_samples[i].regime = UINT32_C(0x0000);
+            g_mdl_samples[i].signal_q16 = 0;
+            g_mdl_samples[i].aux_q16 = 655;
+        } else if (i < UINT32_C(80)) {
+            g_mdl_samples[i].regime = UINT32_C(0x0101);
+            g_mdl_samples[i].signal_q16 = 163840;
+            g_mdl_samples[i].aux_q16 = 2621;
+        } else {
+            g_mdl_samples[i].regime = UINT32_C(0x0402);
+            g_mdl_samples[i].signal_q16 = 6553;
+            g_mdl_samples[i].aux_q16 = 26214;
+        }
+    }
+    info_distill_mdl_spec(g_mdl_samples, UINT32_C(120), UINT64_C(12) << 12U, UINT64_C(2048) << 12U,
+                          &g_mdl_spec);
+    if (g_mdl_spec.raw_samples != UINT32_C(120) || g_mdl_spec.num_events != UINT32_C(3) ||
+        g_mdl_spec.regime_switches != UINT32_C(2) || g_mdl_spec.novel_residual != UINT32_C(0) ||
+        g_mdl_spec.mdl_gain_bits_q12 <= 0) {
+        fails++;
+    }
+
+    /* High-surprise chaotic sequence must flag novel_residual when exceeding threshold */
+    for (uint32_t i = UINT32_C(0); i < UINT32_C(64); i++) {
+        g_mdl_samples[i].idx = i;
+        g_mdl_samples[i].regime = UINT32_C(0x0203);
+        g_mdl_samples[i].signal_q16 = ((i & 1U) == 0U) ? 2097152 : -2097152;
+        g_mdl_samples[i].aux_q16 = ((i & 1U) == 0U) ? 65536 : 0;
+    }
+    info_distill_mdl_spec(g_mdl_samples, UINT32_C(64), UINT64_C(64) << 12U, UINT64_C(32) << 12U,
+                          &g_mdl_spec);
+    if (g_mdl_spec.novel_residual != UINT32_C(1)) {
+        fails++;
+    }
+    return fails;
+}
+
 static int info_cmd_selftest(void) {
     uint32_t f_prim = test_t1_t4_primitives();
     uint32_t f_codec = test_t5_t7_codec_roundtrip();
@@ -1130,11 +1175,11 @@ static int info_cmd_selftest(void) {
     uint32_t f_thy = test_t11_t16_theory_and_certs();
     uint32_t f_mdl = test_t17_alpha_mdl() + test_t18_lean_expr_alpha() + test_t19_inf2_streaming() +
                      test_t20_numeric_mdl() + test_t21_fast_mdl() +
-                     test_t22_superposition_storage();
+                     test_t22_superposition_storage() + test_t23_distill_mdl_spec();
     uint32_t total = f_prim + f_codec + f_sep + f_thy + f_mdl;
     printf("[selftest] T1..T4(prim)=%s T5..T7(codec)=%s T8..T10(alg_sep)=%s "
-           "T11..T22(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl/"
-           "superpos)=%s | fails=%u\n",
+           "T11..T23(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl/"
+           "superpos/distill)=%s | fails=%u\n",
            f_prim == 0U ? "PASS" : "FAIL", f_codec == 0U ? "PASS" : "FAIL",
            f_sep == 0U ? "PASS" : "FAIL", (f_thy + f_mdl) == 0U ? "PASS" : "FAIL", (unsigned)total);
     return (total == 0U) ? 0 : 1;
@@ -2366,6 +2411,411 @@ static int info_cmd_codebook_decode(const char *in_p, const char *out_p) {
     return 0;
 }
 
+static const char *cli_json_skip_ws(const char *p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) {
+        p++;
+    }
+    return p;
+}
+
+static const char *cli_json_skip_str(const char *p, const char *end) {
+    if (p >= end || *p != '"') {
+        return end;
+    }
+    p++;
+    while (p < end) {
+        if (*p == '\\') {
+            p += 2;
+            continue;
+        }
+        if (*p == '"') {
+            return p + 1;
+        }
+        p++;
+    }
+    return end;
+}
+
+static const char *cli_json_skip_val(const char *p, const char *end) {
+    p = cli_json_skip_ws(p, end);
+    if (p >= end) {
+        return end;
+    }
+    if (*p == '"') {
+        return cli_json_skip_str(p, end);
+    }
+    if (*p == '{' || *p == '[') {
+        char open_c = *p;
+        char close_c = (open_c == '{') ? '}' : ']';
+        int depth = 1;
+        p++;
+        while (p < end && depth > 0) {
+            if (*p == '"') {
+                p = cli_json_skip_str(p, end);
+                continue;
+            }
+            if (*p == open_c) {
+                depth++;
+            } else if (*p == close_c) {
+                depth--;
+            }
+            p++;
+        }
+        return p;
+    }
+    while (p < end && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' &&
+           *p != '\n' && *p != '\r') {
+        p++;
+    }
+    return p;
+}
+
+static const char *cli_json_obj_get(const char *obj, const char *end, const char *key) {
+    const char *p = cli_json_skip_ws(obj, end);
+    if (p >= end || *p != '{') {
+        return NULL;
+    }
+    p++;
+    size_t klen = strlen(key);
+    while (p < end) {
+        p = cli_json_skip_ws(p, end);
+        if (p >= end || *p == '}') {
+            break;
+        }
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (*p != '"') {
+            break;
+        }
+        const char *kstart = p + 1;
+        const char *kend_q = cli_json_skip_str(p, end);
+        if (kend_q <= p + 1 || kend_q > end) {
+            break;
+        }
+        size_t cur_klen = (size_t)((kend_q - 1) - kstart);
+        p = cli_json_skip_ws(kend_q, end);
+        if (p >= end || *p != ':') {
+            break;
+        }
+        p = cli_json_skip_ws(p + 1, end);
+        if (cur_klen == klen && memcmp(kstart, key, klen) == 0) {
+            return p;
+        }
+        p = cli_json_skip_val(p, end);
+    }
+    return NULL;
+}
+
+static bool cli_json_parse_i64(const char *p, const char *end, int64_t *out) {
+    if (p == NULL || out == NULL) {
+        return false;
+    }
+    p = cli_json_skip_ws(p, end);
+    if (p >= end) {
+        return false;
+    }
+    char buf[48];
+    size_t n = 0U;
+    while (p + n < end && n + 1U < sizeof(buf)) {
+        char c = p[n];
+        if ((c >= '0' && c <= '9') || c == '-' || c == '+') {
+            buf[n++] = c;
+        } else {
+            break;
+        }
+    }
+    if (n == 0U) {
+        return false;
+    }
+    buf[n] = '\0';
+    char *ep = NULL;
+    long long v = strtoll(buf, &ep, 10);
+    if (ep == NULL || *ep != '\0') {
+        return false;
+    }
+    *out = (int64_t)v;
+    return true;
+}
+
+static bool cli_json_parse_f64(const char *p, const char *end, double *out) {
+    if (p == NULL || out == NULL) {
+        return false;
+    }
+    p = cli_json_skip_ws(p, end);
+    if (p >= end) {
+        return false;
+    }
+    char buf[64];
+    size_t n = 0U;
+    while (p + n < end && n + 1U < sizeof(buf)) {
+        char c = p[n];
+        if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+            buf[n++] = c;
+        } else {
+            break;
+        }
+    }
+    if (n == 0U) {
+        return false;
+    }
+    buf[n] = '\0';
+    char *ep = NULL;
+    double v = strtod(buf, &ep);
+    if (ep == NULL || *ep != '\0') {
+        return false;
+    }
+    *out = v;
+    return true;
+}
+
+static uint32_t cli_parse_env_token(const char *p, const char *end) {
+    if (p == NULL) {
+        return UINT32_C(4);
+    }
+    p = cli_json_skip_ws(p, end);
+    if (p >= end) {
+        return UINT32_C(4);
+    }
+    if (*p != '"') {
+        int64_t iv = 4;
+        if (cli_json_parse_i64(p, end, &iv) && iv >= 0 && iv <= 4) {
+            return (uint32_t)iv;
+        }
+        return UINT32_C(4);
+    }
+    const char *eq = cli_json_skip_str(p, end);
+    size_t len = (eq > p + 1) ? (size_t)((eq - 1) - (p + 1)) : 0U;
+    const char *s = p + 1;
+    if (len == 7U && memcmp(s, "skyOpen", 7U) == 0) {
+        return UINT32_C(0);
+    }
+    if (len == 11U && memcmp(s, "urbanFacade", 11U) == 0) {
+        return UINT32_C(1);
+    }
+    if (len == 13U && memcmp(s, "groundSurface", 13U) == 0) {
+        return UINT32_C(2);
+    }
+    if (len == 12U && memcmp(s, "roadCorridor", 12U) == 0) {
+        return UINT32_C(3);
+    }
+    return UINT32_C(4);
+}
+
+static uint32_t cli_parse_beh_token(const char *p, const char *end) {
+    if (p == NULL) {
+        return UINT32_C(0);
+    }
+    p = cli_json_skip_ws(p, end);
+    if (p >= end) {
+        return UINT32_C(0);
+    }
+    if (*p != '"') {
+        int64_t iv = 0;
+        if (cli_json_parse_i64(p, end, &iv) && iv >= 0 && iv <= 5) {
+            return (uint32_t)iv;
+        }
+        return UINT32_C(0);
+    }
+    const char *eq = cli_json_skip_str(p, end);
+    size_t len = (eq > p + 1) ? (size_t)((eq - 1) - (p + 1)) : 0U;
+    const char *s = p + 1;
+    if (len == 13U && memcmp(s, "staticPerched", 13U) == 0) {
+        return UINT32_C(0);
+    }
+    if (len == 8U && memcmp(s, "freeFall", 8U) == 0) {
+        return UINT32_C(1);
+    }
+    if (len == 14U && memcmp(s, "cruisingMotion", 14U) == 0) {
+        return UINT32_C(2);
+    }
+    if (len == 17U && memcmp(s, "approachingHazard", 17U) == 0) {
+        return UINT32_C(3);
+    }
+    if (len == 15U && memcmp(s, "impactCollision", 15U) == 0) {
+        return UINT32_C(4);
+    }
+    if (len == 12U && memcmp(s, "restOnGround", 12U) == 0) {
+        return UINT32_C(5);
+    }
+    return UINT32_C(0);
+}
+
+static const char *cli_env_name(uint32_t env_id) {
+    static const char *const k_names[5] = {"skyOpen", "urbanFacade", "groundSurface",
+                                           "roadCorridor", "indoorStatic"};
+    return (env_id < 5U) ? k_names[env_id] : "unknown";
+}
+
+static const char *cli_beh_name(uint32_t beh_id) {
+    static const char *const k_names[6] = {"staticPerched",     "freeFall",        "cruisingMotion",
+                                           "approachingHazard", "impactCollision", "restOnGround"};
+    return (beh_id < 6U) ? k_names[beh_id] : "unknown";
+}
+
+static int64_t cli_f64_to_q16(double x) {
+    double scaled = x * 65536.0;
+    if (scaled > 2147483647.0) {
+        scaled = 2147483647.0;
+    } else if (scaled < -2147483648.0) {
+        scaled = -2147483648.0;
+    }
+    return (int64_t)scaled;
+}
+
+static int info_cmd_distill_spec(int argc, char **argv) {
+    const char *in_p = argv[2];
+    const char *pen_s = info_parse_opt(argc, argv, 3, "--penalty-bits");
+    const char *nov_s = info_parse_opt(argc, argv, 3, "--novel-thresh-bits");
+    const char *out_json = info_parse_opt(argc, argv, 3, "--out-json");
+
+    uint64_t penalty_bits = UINT64_C(12);
+    uint64_t novel_bits = UINT64_C(2048);
+    if (pen_s != NULL && !info_parse_u64(pen_s, &penalty_bits)) {
+        (void)fprintf(stderr, "ERROR: invalid --penalty-bits\n");
+        return 1;
+    }
+    if (nov_s != NULL && !info_parse_u64(nov_s, &novel_bits)) {
+        (void)fprintf(stderr, "ERROR: invalid --novel-thresh-bits\n");
+        return 1;
+    }
+
+    size_t len = 0U;
+    if (!info_read_file(in_p, g_buf_a, INFO_CLI_MAX_BYTES, &len)) {
+        (void)fprintf(stderr, "ERROR: cannot read %s\n", in_p);
+        return 1;
+    }
+    const char *root = (const char *)g_buf_a;
+    const char *end = root + len;
+    const char *frames_arr = cli_json_obj_get(root, end, "frames");
+    bool is_frames = (frames_arr != NULL && *frames_arr == '[');
+    const char *arr = is_frames ? frames_arr : cli_json_obj_get(root, end, "samples");
+    if (arr == NULL || *arr != '[') {
+        (void)fprintf(stderr, "ERROR: missing 'frames' or 'samples' array in %s\n", in_p);
+        return 1;
+    }
+
+    uint32_t count = UINT32_C(0);
+    const char *arr_end = cli_json_skip_val(arr, end);
+    const char *cur = arr + 1;
+    while (cur < arr_end && count < (uint32_t)(sizeof(g_mdl_samples) / sizeof(g_mdl_samples[0]))) {
+        cur = cli_json_skip_ws(cur, arr_end);
+        if (cur >= arr_end || *cur == ']') {
+            break;
+        }
+        if (*cur == ',') {
+            cur++;
+            continue;
+        }
+        if (*cur != '{') {
+            break;
+        }
+        const char *obj_end = cli_json_skip_val(cur, arr_end);
+        info_mdl_sample_t *sm = &g_mdl_samples[count];
+        memset(sm, 0, sizeof(*sm));
+        if (is_frames) {
+            int64_t fidx = (int64_t)count;
+            (void)cli_json_parse_i64(cli_json_obj_get(cur, obj_end, "frame_idx"), obj_end, &fidx);
+            uint32_t env_id = cli_parse_env_token(cli_json_obj_get(cur, obj_end, "env"), obj_end);
+            uint32_t beh_id =
+                cli_parse_beh_token(cli_json_obj_get(cur, obj_end, "behavior"), obj_end);
+            double wvy = 0.0;
+            double arms = 0.0;
+            (void)cli_json_parse_f64(cli_json_obj_get(cur, obj_end, "world_vy"), obj_end, &wvy);
+            (void)cli_json_parse_f64(cli_json_obj_get(cur, obj_end, "audio_rms"), obj_end, &arms);
+            sm->idx = (fidx >= 0) ? (uint32_t)fidx : count;
+            sm->regime = (env_id & UINT32_C(0xFF)) | ((beh_id & UINT32_C(0xFF)) << 8U);
+            sm->signal_q16 = cli_f64_to_q16(wvy);
+            sm->aux_q16 = cli_f64_to_q16(arms);
+        } else {
+            int64_t idx = (int64_t)count;
+            int64_t reg = 0;
+            (void)cli_json_parse_i64(cli_json_obj_get(cur, obj_end, "idx"), obj_end, &idx);
+            (void)cli_json_parse_i64(cli_json_obj_get(cur, obj_end, "regime"), obj_end, &reg);
+            (void)cli_json_parse_i64(cli_json_obj_get(cur, obj_end, "signal_q16"), obj_end,
+                                     &sm->signal_q16);
+            (void)cli_json_parse_i64(cli_json_obj_get(cur, obj_end, "aux_q16"), obj_end,
+                                     &sm->aux_q16);
+            sm->idx = (idx >= 0) ? (uint32_t)idx : count;
+            sm->regime = (reg >= 0) ? (uint32_t)reg : UINT32_C(0);
+        }
+        count++;
+        cur = obj_end;
+    }
+    if (count == UINT32_C(0)) {
+        (void)fprintf(stderr, "ERROR: empty sample array in %s\n", in_p);
+        return 1;
+    }
+
+    info_distill_mdl_spec(g_mdl_samples, count, penalty_bits << 12U, novel_bits << 12U,
+                          &g_mdl_spec);
+
+    double raw_b = (double)g_mdl_spec.raw_bits_q12 / 4096.0;
+    double dist_b = (double)g_mdl_spec.distilled_bits_q12 / 4096.0;
+    double gain_b = (double)g_mdl_spec.mdl_gain_bits_q12 / 4096.0;
+    double res_b = (double)g_mdl_spec.residual_bits_q12 / 4096.0;
+    double comp_ratio = (g_mdl_spec.num_events > 0U)
+                            ? ((double)g_mdl_spec.raw_samples / (double)g_mdl_spec.num_events)
+                            : 1.0;
+
+    if (out_json != NULL) {
+        FILE *fp = fopen(out_json, "wb");
+        if (fp == NULL) {
+            (void)fprintf(stderr, "ERROR: cannot write %s\n", out_json);
+            return 1;
+        }
+        fprintf(fp,
+                "{\n"
+                "  \"raw_samples\": %u,\n"
+                "  \"num_events\": %u,\n"
+                "  \"regime_switches\": %u,\n"
+                "  \"compression_ratio\": %.2f,\n"
+                "  \"raw_bits\": %.2f,\n"
+                "  \"distilled_bits\": %.2f,\n"
+                "  \"mdl_gain_bits\": %.2f,\n"
+                "  \"mdl_gain_bits_q12\": %lld,\n"
+                "  \"residual_bits\": %.2f,\n"
+                "  \"residual_bits_q12\": %llu,\n"
+                "  \"novel_residual\": %s,\n"
+                "  \"spec_merkle\": \"0x%016llx\",\n"
+                "  \"events\": [\n",
+                (unsigned)g_mdl_spec.raw_samples, (unsigned)g_mdl_spec.num_events,
+                (unsigned)g_mdl_spec.regime_switches, comp_ratio, raw_b, dist_b, gain_b,
+                (long long)g_mdl_spec.mdl_gain_bits_q12, res_b,
+                (unsigned long long)g_mdl_spec.residual_bits_q12,
+                (g_mdl_spec.novel_residual != UINT32_C(0)) ? "true" : "false",
+                (unsigned long long)g_mdl_spec.spec_merkle);
+        for (uint32_t e = UINT32_C(0); e < g_mdl_spec.num_events; e++) {
+            const info_mdl_event_t *ev = &g_mdl_spec.events[e];
+            uint32_t env_id = ev->regime & UINT32_C(0xFF);
+            uint32_t beh_id = (ev->regime >> 8U) & UINT32_C(0xFF);
+            fprintf(fp,
+                    "    {\"start_idx\": %u, \"end_idx\": %u, \"count\": %u, \"regime\": %u, "
+                    "\"env_id\": %u, \"behavior_id\": %u, \"env\": \"%s\", \"behavior\": \"%s\", "
+                    "\"peak_signal_q16\": %lld, \"peak_aux_q16\": %lld, "
+                    "\"segment_bits\": %.2f, \"surprise_bits\": %.2f}%s\n",
+                    (unsigned)ev->start_idx, (unsigned)ev->end_idx, (unsigned)ev->count,
+                    (unsigned)ev->regime, (unsigned)env_id, (unsigned)beh_id, cli_env_name(env_id),
+                    cli_beh_name(beh_id), (long long)ev->peak_signal_q16,
+                    (long long)ev->peak_aux_q16, (double)ev->segment_bits_q12 / 4096.0,
+                    (double)ev->surprise_bits_q12 / 4096.0,
+                    (e + 1U < g_mdl_spec.num_events) ? "," : "");
+        }
+        fprintf(fp, "  ]\n}\n");
+        if (fclose(fp) != 0) {
+            return 1;
+        }
+    }
+
+    printf("[distill-spec] samples=%u -> events=%u (%.2fx) switches=%u raw=%.1fb "
+           "distilled=%.1fb gain=%.1fb residual=%.1fb novel=%u merkle=0x%016llx\n",
+           (unsigned)g_mdl_spec.raw_samples, (unsigned)g_mdl_spec.num_events, comp_ratio,
+           (unsigned)g_mdl_spec.regime_switches, raw_b, dist_b, gain_b, res_b,
+           (unsigned)g_mdl_spec.novel_residual, (unsigned long long)g_mdl_spec.spec_merkle);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     bool is_help = (argc >= 2 && (info_cstr_eq(argv[1], "-h") || info_cstr_eq(argv[1], "--help")));
     if (argc < 2 || is_help) {
@@ -2388,6 +2838,8 @@ int main(int argc, char **argv) {
             "  info codebook-encode <in_i16_bin> <out.isc1> [--seed <u64>] [--stages <1..8>] "
             "[--log2-m <0..4>] [--out-json <p>]\n"
             "  info codebook-decode <in.isc1> <out_i16_bin>\n"
+            "  info distill-spec <in.json> [--penalty-bits <u64>] [--novel-thresh-bits <u64>] "
+            "[--out-json <p>]\n"
             "  info hunt <alg-blindspot|ctw-switch|delsarte-gap|balke-pearl|causal-mdl> "
             "[--seed <u64>] [--out-lean <p>] [--out-fir <p>] [--out-json <p>]\n");
         return is_help ? 0 : 1;
@@ -2448,6 +2900,9 @@ int main(int argc, char **argv) {
     }
     if (info_cstr_eq(argv[1], "codebook-decode") && argc >= 4) {
         return info_cmd_codebook_decode(argv[2], argv[3]);
+    }
+    if (info_cstr_eq(argv[1], "distill-spec") && argc >= 3) {
+        return info_cmd_distill_spec(argc, argv);
     }
     if (info_cstr_eq(argv[1], "hunt") && argc >= 3) {
         return info_cmd_hunt(argc, argv);

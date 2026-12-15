@@ -116,6 +116,7 @@ LEAN_PATH="" lean --run tools/lean_expr_export.lean verify-dag build/causal_dag.
 ./build/info dualbasis-decode    <in.isp1> <out.i16>
 ./build/info codebook-encode     <in.i16> <out.isc1> [--seed <u64>] [--stages <1..8>] [--log2-m <0..4>] [--out-json build/cb.json]
 ./build/info codebook-decode     <in.isc1> <out.i16>
+./build/info distill-spec        <frames_or_samples.json> [--penalty-bits 12] [--novel-thresh-bits 2048] [--out-json build/mdl_spec.json]
 python3 experiments/superposition_storage_bench.py
 
 ./build/info hunt alg-blindspot --seed 0x5ACE1   --out-lean build/certs/InfoHuntAlg.lean      --out-fir build/certs/alg.fir      --out-json build/certs/alg.json
