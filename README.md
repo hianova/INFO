@@ -125,3 +125,11 @@ python3 experiments/superposition_storage_bench.py
 ./build/info hunt balke-pearl                    --out-lean build/certs/InfoHuntBP.lean       --out-fir build/certs/bp.fir       --out-json build/certs/bp.json
 ./build/info hunt causal-mdl    --seed 0x77      --out-lean build/certs/InfoHuntCausal.lean   --out-fir build/certs/causal.fir   --out-json build/certs/causal.json
 ```
+
+---
+
+## Empirical Validation & Scope Boundaries
+
+- **Embedded Physical Signals (ESP32-S3 Hardware Probe)**: On live PDM microphone tapping transients (`29` windows), `Z[i]` bispectrum time-arrow discrimination achieved `75.86%` against time-reversed series and `79.31%` against phase-randomized isospectral surrogates (`|z| > 3.25`); `ISP1` switched `28` blocks to Walsh, raising `Top-8` energy concentration from `69.53% -> 89.95%` (across an 8-regime hardware + synthetic phase atlas).
+- **Real LLM Weights (`EleutherAI/pythia-14m`)**: `INF1` (`info compress`) passed `100%` SHA-256 bit-exact roundtrip verification, outperformed `zstd -19` across all `21/21` tested payloads (`raw_fp16`, `q14_int16`, `q7_int8_as_i16`, and matched-variance Gaussian/Laplace controls), and outperformed `byte-shuffle + zstd -19` on `12/12` linear-quantized weight tensors (e.g., `L5_attn_qkv`: `0.663` vs `0.677` on `q14`, `0.236` vs `0.292` on `q7`). **Boundary**: fixed row-major Walsh `ISP1` does not capture learned weight-matrix singular subspaces (`L5_attn_qkv` `SVD Top-12.5% = 0.958` vs `Walsh Top-8 = 0.507`).
+- **Real Steganography Forensics (`kodim04.png` & PhysioNet EEG `S001R04.edf`)**: Under `--baseline`, `auditor superpos` pinpointed exact `41/2048` localized `2%`-burst ciphertext blocks and Walsh high-band spread-spectrum modifications where whole-file Shannon entropy and Chi-Square PoV miss (`p = 0.0000`). **Boundary**: blind mode (no baseline) does not separate spatial 1-LSB stego, and tightening `tau_orth` enough for `10%` 1-LSB triggers false positives on benign `±1` sensor jitter; compiled ARM64 binaries compress via LZ77 (`zstd -19` `0.4985`) rather than block Walsh (`ISP1` `RAW`).
