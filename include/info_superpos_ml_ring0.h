@@ -2,7 +2,7 @@
 #ifndef INFO_SUPERPOS_ML_RING0_H
 #define INFO_SUPERPOS_ML_RING0_H
 
-#include "flow_unitary_ring0.h"
+#include "info_unitary_ring0.h"
 
 #ifdef __cplusplus
 extern "C" {

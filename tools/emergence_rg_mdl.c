@@ -22,7 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "flow_unitary_ring0.h"
+#include "info_unitary_ring0.h"
 #include "info.h"
 #include "info_superpos_ring0.h"
 

@@ -117,11 +117,11 @@ $(BUILD)/info_ring0.o: src/info_ring0.c include/info.h $(BUILD)/info_schema_abi.
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
 
-$(BUILD)/info_superpos_ring0.o: src/info_superpos_ring0.c include/info_superpos_ring0.h $(FLOW_DIR)/sdk/flow_unitary_ring0.h
+$(BUILD)/info_superpos_ring0.o: src/info_superpos_ring0.c include/info_superpos_ring0.h include/info_unitary_ring0.h
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
 
-$(BUILD)/info_superpos_ml_ring0.o: src/info_superpos_ml_ring0.c include/info_superpos_ml_ring0.h $(FLOW_DIR)/sdk/flow_unitary_ring0.h
+$(BUILD)/info_superpos_ml_ring0.o: src/info_superpos_ml_ring0.c include/info_superpos_ml_ring0.h include/info_unitary_ring0.h
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
 
