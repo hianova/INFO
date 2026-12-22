@@ -42,13 +42,24 @@ C17_HOST_FLAGS := -std=c17 -O2 -ffunction-sections -fdata-sections \
 INC_RING0 := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/sdk
 INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/sdk
 
-C_SOURCES := include/info.h include/info_superpos_ring0.h include/info_superpos_ml_ring0.h src/info_ring0.c src/info_superpos_ring0.c src/info_superpos_ml_ring0.c src/info_decomp_main.c src/info_cert.h src/info_cli.c
+HOST_HEADERS := include/info_cond_ring0.h include/info_sheaf.h include/info_bundle.h \
+	include/info_entity.h include/info_distill.h
+HOST_C_SOURCES := $(HOST_HEADERS) \
+	src/info_cond_ring0.c \
+	src/info_sheaf.c \
+	src/info_bundle_internal.h src/info_bundle.c src/info_bundle_posix.c \
+	src/info_entity_internal.h src/info_entity.c src/info_entity_posix.c \
+	src/info_distill_internal.h src/info_distill.c src/info_distill_posix.c \
+	$(wildcard tests/test_info_host.c)
+C_SOURCES := include/info.h include/info_superpos_ring0.h include/info_superpos_ml_ring0.h \
+	src/info_ring0.c src/info_superpos_ring0.c src/info_superpos_ml_ring0.c \
+	src/info_decomp_main.c src/info_cert.h src/info_cli.c $(HOST_C_SOURCES)
 
 .PHONY: all clean fmt verify-all verify fast-lean fast-verify experiments physical-kt infp-bench \
 	gate0-lean-theory gate1-lean-schema gate2-ring0-audit gate3-selftest \
-	gate4-cli-audit gate5-oracle gate7-format
+	gate4-cli-audit gate5-oracle gate7-format gate-cond-sheaf-lean host-audit host-test
 
-all: $(BUILD)/libinfo.a $(BUILD)/info $(BUILD)/info_decomp
+all: $(BUILD)/libinfo.a $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/libinfo_host.a
 
 $(BUILD)/lean/Info/Coding.olean: Info/Coding.lean
 	@mkdir -p $(dir $@)
@@ -117,6 +128,77 @@ $(BUILD)/info_superpos_ml_ring0.o: src/info_superpos_ml_ring0.c include/info_sup
 $(BUILD)/libinfo.a: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o
 	$(AR) rcs $@ $^
 
+$(BUILD)/info_cond_ring0.o: src/info_cond_ring0.c include/info_cond_ring0.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
+
+$(BUILD)/info_sheaf.o: src/info_sheaf.c include/info_sheaf.h include/info.h include/info_cond_ring0.h $(FLOW_DIR)/sdk/flow_prim.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_bundle.o: src/info_bundle.c src/info_bundle_internal.h include/info_bundle.h include/info_sheaf.h include/info.h $(FLOW_DIR)/sdk/flow_prim.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_bundle_posix.o: src/info_bundle_posix.c src/info_bundle_internal.h include/info_bundle.h include/info_sheaf.h include/info.h $(FLOW_DIR)/sdk/flow_prim.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_entity.o: src/info_entity.c src/info_entity_internal.h include/info_entity.h include/info.h $(FLOW_DIR)/sdk/flow_prim.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_entity_posix.o: src/info_entity_posix.c src/info_entity_internal.h include/info_entity.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_distill.o: src/info_distill.c src/info_distill_internal.h include/info_distill.h include/info.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+$(BUILD)/info_distill_posix.o: src/info_distill_posix.c src/info_distill_internal.h include/info_distill.h $(FLOW_DIR)/sdk/flow_sha256.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) -c $< -o $@
+
+HOST_OBJS := $(BUILD)/info_cond_ring0.o $(BUILD)/info_sheaf.o \
+	$(BUILD)/info_bundle.o $(BUILD)/info_bundle_posix.o \
+	$(BUILD)/info_entity.o $(BUILD)/info_entity_posix.o \
+	$(BUILD)/info_distill.o $(BUILD)/info_distill_posix.o
+
+$(BUILD)/libinfo_host.a: $(HOST_OBJS)
+	$(AR) rcs $@ $^
+
+$(BUILD)/test_info_host: tests/test_info_host.c $(BUILD)/libinfo_host.a $(BUILD)/libinfo.a
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $< $(BUILD)/libinfo_host.a $(BUILD)/libinfo.a -o $@
+
+$(BUILD)/lean/Info/ConditionalSheaf.olean: Info/ConditionalSheaf.lean
+	@mkdir -p $(dir $@)
+	$(LEAN) -DwarningAsError=true --root=. -o $@ $<
+
+gate-cond-sheaf-lean: $(BUILD)/lean/Info/ConditionalSheaf.olean
+	@echo "[Gate CondSheaf] Checking Info.ConditionalSheaf via leanchecker and axiom audit..."
+	@if grep -qiE '\bsorry\b' Info/ConditionalSheaf.lean; then \
+		echo "ERROR: sorry found in Info/ConditionalSheaf.lean"; exit 1; \
+	fi
+	@PATH="$(dir $(LEAN)):$$PATH" LEAN_PATH=$(BUILD)/lean $(LEANCHECKER) Info.ConditionalSheaf
+	@python3 -c 'import pathlib, re; p=pathlib.Path("Info/ConditionalSheaf.lean"); thms=[f"#print axioms Info.ConditionalSheaf.{n}" for n in re.findall(r"^theorem\s+(\S+)", p.read_text(encoding="utf-8"), re.M)]; assert len(thms)==11, f"Expected 11 public theorems, got {len(thms)}"; pathlib.Path("$(BUILD)/cond_sheaf_axioms.in").write_text("import Info.ConditionalSheaf\n" + "\n".join(thms) + "\n", encoding="utf-8")'
+	@LEAN_PATH=$(BUILD)/lean $(LEAN) --stdin < $(BUILD)/cond_sheaf_axioms.in > $(BUILD)/cond_sheaf_axioms.txt
+	@if grep -q 'sorryAx' $(BUILD)/cond_sheaf_axioms.txt; then echo "ERROR: sorryAx detected"; exit 1; fi
+	@if grep -q 'Lean\.ofReduceBool' $(BUILD)/cond_sheaf_axioms.txt; then echo "ERROR: Lean.ofReduceBool detected"; exit 1; fi
+	@echo "[Gate CondSheaf] PASS (Info.ConditionalSheaf 11 public theorems, 0 sorryAx, 0 ofReduceBool)"
+
+host-audit: $(BUILD)/libinfo_host.a gate-cond-sheaf-lean
+	@echo "[Host Audit] Auditing C++20 headers for libinfo_host.a..."
+	@for hdr in info_cond_ring0.h info_sheaf.h info_bundle.h info_entity.h info_distill.h; do \
+		echo "#include \"$$hdr\"" | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_HOST) - || exit 1; \
+	done
+	@echo "[Host Audit] PASS"
+
+host-test: host-audit $(BUILD)/test_info_host
+	@echo "[Host Test] Running libinfo_host.a unit & integration tests..."
+	./$(BUILD)/test_info_host
+	@echo "[Host Test] PASS"
+
 $(BUILD)/info_decomp: $(BUILD)/info_ring0.o src/info_decomp_main.c include/info.h $(BUILD)/info_schema_abi.h
 	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) $(BUILD)/info_ring0.o src/info_decomp_main.c -o $@
 
@@ -167,19 +249,20 @@ gate1-lean-schema: $(BUILD)/info_schema_abi.h
 	fi
 	@echo "[Gate 1] PASS (256-slot ABI 0 memcpy, leanchecker Info PASS)"
 
-gate2-ring0-audit: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o $(BUILD)/libinfo.a
+gate2-ring0-audit: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o $(BUILD)/info_cond_ring0.o $(BUILD)/libinfo.a
 	@echo "[Gate 2] Auditing Ring-0 freestanding Pure-GPR objects..."
 	@test -z "$$(nm -u $(BUILD)/info_ring0.o)"
 	@test -z "$$(nm -u $(BUILD)/info_superpos_ring0.o)"
 	@test -z "$$(nm -u $(BUILD)/info_superpos_ml_ring0.o)"
+	@test -z "$$(nm -u $(BUILD)/info_cond_ring0.o)"
 ifeq ($(UNAME_S),Darwin)
-	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o; do \
+	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o $(BUILD)/info_cond_ring0.o; do \
 		if otool -tV $$obj | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|v[0-9]+\.'; then \
 			echo "ERROR: Forbidden instruction or vector register in $$obj"; exit 1; \
 		fi; \
 	done
 else
-	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o; do \
+	@for obj in $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD)/info_superpos_ml_ring0.o $(BUILD)/info_cond_ring0.o; do \
 		if objdump -d $$obj | grep -qE '\b(udiv|sdiv|fdiv|fmul|fadd|fsub|blr|br)\b|%?[xyz]mm[0-9]+|\bv[0-9]+\.'; then \
 			echo "ERROR: Forbidden instruction or vector register in $$obj"; exit 1; \
 		fi; \
@@ -188,12 +271,15 @@ endif
 	@echo '#include "info.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	@echo '#include "info_superpos_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	@echo '#include "info_superpos_ml_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
+	@echo '#include "info_cond_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	$(CLANG_TIDY) --header-filter='info\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
 		--warnings-as-errors='*' src/info_ring0.c -- -std=c17 $(INC_RING0)
 	$(CLANG_TIDY) --header-filter='info_superpos_ring0\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
 		--warnings-as-errors='*' src/info_superpos_ring0.c -- -std=c17 $(INC_RING0)
 	$(CLANG_TIDY) --header-filter='info_superpos_ml_ring0\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
 		--warnings-as-errors='*' src/info_superpos_ml_ring0.c -- -std=c17 $(INC_RING0)
+	$(CLANG_TIDY) --header-filter='info_cond_ring0\.h$$' --checks='clang-analyzer-*,bugprone-*,-bugprone-easily-swappable-parameters' \
+		--warnings-as-errors='*' src/info_cond_ring0.c -- -std=c17 $(INC_RING0)
 	@echo "[Gate 2] PASS (0 undef symbols, Pure-GPR clean, C++20 clean, clang-tidy 0 warnings)"
 
 gate3-selftest: $(BUILD)/info
