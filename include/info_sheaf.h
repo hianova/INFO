@@ -14,9 +14,7 @@ extern "C" {
  * INFO LSH2 — Conditional Structural Sheaf Container (Pure Buffer C17)
  * ============================================================================ */
 
-#define INFO_LSH1_MAGIC              UINT32_C(0x3148534C) /* "LSH1" LE */
 #define INFO_LSH2_MAGIC              UINT32_C(0x3248534C) /* "LSH2" LE */
-#define INFO_LSH1_HDR_BYTES          UINT32_C(24)
 #define INFO_LSH2_HDR_BYTES          UINT32_C(28)
 
 #define INFO_SHEAF_LANG_AUTO         UINT32_C(0)

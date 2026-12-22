@@ -721,21 +721,13 @@ static bool inf1_dec_alloc(info_codec_ws_t *ws, const uint8_t *cmp, size_t cmp_l
 
 static bool parse_lsh_header(const uint8_t *pkg, size_t pkg_len, info_lsh_info_t *out_info,
                              size_t *out_hdr_bytes) {
-    if (pkg == NULL || out_info == NULL || pkg_len < INFO_LSH1_HDR_BYTES) {
+    if (pkg == NULL || out_info == NULL || pkg_len < INFO_LSH2_HDR_BYTES) {
         return false;
     }
-    uint32_t magic = get_u32_le(&pkg[0]);
-    uint8_t ver = 0U;
-    size_t hdr_bytes = 0U;
-    if (magic == INFO_LSH1_MAGIC) {
-        ver = 1U;
-        hdr_bytes = INFO_LSH1_HDR_BYTES;
-    } else if (magic == INFO_LSH2_MAGIC && pkg_len >= INFO_LSH2_HDR_BYTES) {
-        ver = 2U;
-        hdr_bytes = INFO_LSH2_HDR_BYTES;
-    } else {
+    if (get_u32_le(&pkg[0]) != INFO_LSH2_MAGIC) {
         return false;
     }
+    const size_t hdr_bytes = INFO_LSH2_HDR_BYTES;
     uint8_t mode = pkg[4];
     uint32_t raw_len = get_u32_le(&pkg[8]);
     uint64_t raw_fnv = get_u64_le(&pkg[12]);
@@ -744,14 +736,12 @@ static bool parse_lsh_header(const uint8_t *pkg, size_t pkg_len, info_lsh_info_t
         return false;
     }
     memset(out_info, 0, sizeof(*out_info));
-    out_info->version = ver;
+    out_info->version = 2U;
     out_info->mode = mode;
     out_info->raw_len = raw_len;
     out_info->raw_fnv64 = raw_fnv;
     out_info->skel_raw_len = skel_hint;
-    if (ver == 2U) {
-        out_info->num_syms = get_u32_le(&pkg[24]);
-    }
+    out_info->num_syms = get_u32_le(&pkg[24]);
     if (mode != INFO_SHEAF_MODE_INF1_L0) {
         if (raw_len > LSH_MAX_SHEAF_LEN || pkg_len < hdr_bytes + LSH_FIBER_HDR ||
             skel_hint > LSH_MAX_SHEAF_LEN * 2U + 64U) {

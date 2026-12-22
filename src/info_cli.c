@@ -1,6 +1,7 @@
 #include "info_cert.h"
 #include "info_superpos_ml_ring0.h"
 #include "info_superpos_ring0.h"
+#include "info_wasm_abi.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -354,8 +355,9 @@ static uint32_t test_t11_t16_theory_and_certs(void) {
         !g_cert_ws.ir_eval_ok) {
         fails++;
     }
-    /* T16: InfoHeader64 zero-UB ABI schema size check (16,384 bytes) */
-    if (sizeof(InfoArena) != 16384U || sizeof(InfoHeader64) != 64U || INFO_MAX_AUX != 222U) {
+    /* T16: FLOW POD ABI layout & hash check (32-byte InfoEvalResult, zero .olean dependency) */
+    if (sizeof(info_eval_result_t) != INFO_EVAL_RESULT_SIZE || INFO_EVAL_RESULT_SIZE != 32U ||
+        INFO_WASM_ABI_HASH == UINT64_C(0)) {
         fails++;
     }
     return fails;

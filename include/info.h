@@ -5,8 +5,6 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "info_schema_abi.h"
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,18 +29,32 @@ extern "C" {
 #define INFO_FNV1A_OFFSET      UINT64_C(0xCBF29CE484222325)
 #define INFO_FNV1A_PRIME       UINT64_C(0x00000100000001B3)
 
-#define INFO_WS_ORD2_SIZE      UINT32_C(262144)
-#define INFO_WS_ORD3_SIZE      UINT32_C(524288)
-#define INFO_WS_ORD4_SIZE      UINT32_C(524288)
-#define INFO_WS_ORD6_SIZE      UINT32_C(524288)
-#define INFO_WS_SPARSE_SIZE    UINT32_C(262144)
-#define INFO_WS_WORD_SIZE      UINT32_C(524288)
-#define INFO_WS_RING_SIZE      UINT32_C(1048576)
-#define INFO_WS_MATCH_HT_SIZE  UINT32_C(262144)
-#define INFO_WS_MIX_CTX        UINT32_C(512)
-#define INFO_WS_NUM_EXPERTS    UINT32_C(10)
-#define INFO_SSE_CTX           UINT32_C(256)
-#define INFO_SSE_BINS          UINT32_C(33)
+#ifdef INFO_WASM_COMPACT_WS
+/* Opt-in compact workspace for browser WASM online evaluation (<= 12 KiB streams, ~1.5 MiB BSS).
+ * Must be defined identically for info_ring0.c and caller; NOT wire-compatible with standard INF1.
+ */
+#define INFO_WS_ORD2_SIZE     UINT32_C(32768)
+#define INFO_WS_ORD3_SIZE     UINT32_C(65536)
+#define INFO_WS_ORD4_SIZE     UINT32_C(65536)
+#define INFO_WS_ORD6_SIZE     UINT32_C(65536)
+#define INFO_WS_SPARSE_SIZE   UINT32_C(32768)
+#define INFO_WS_WORD_SIZE     UINT32_C(65536)
+#define INFO_WS_RING_SIZE     UINT32_C(32768)
+#define INFO_WS_MATCH_HT_SIZE UINT32_C(16384)
+#else
+#define INFO_WS_ORD2_SIZE     UINT32_C(262144)
+#define INFO_WS_ORD3_SIZE     UINT32_C(524288)
+#define INFO_WS_ORD4_SIZE     UINT32_C(524288)
+#define INFO_WS_ORD6_SIZE     UINT32_C(524288)
+#define INFO_WS_SPARSE_SIZE   UINT32_C(262144)
+#define INFO_WS_WORD_SIZE     UINT32_C(524288)
+#define INFO_WS_RING_SIZE     UINT32_C(1048576)
+#define INFO_WS_MATCH_HT_SIZE UINT32_C(262144)
+#endif
+#define INFO_WS_MIX_CTX     UINT32_C(512)
+#define INFO_WS_NUM_EXPERTS UINT32_C(10)
+#define INFO_SSE_CTX        UINT32_C(256)
+#define INFO_SSE_BINS       UINT32_C(33)
 
 typedef struct {
     uint16_t ord0[256];
