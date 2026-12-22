@@ -1,16 +1,12 @@
 #ifndef INFO_CERT_H
 #define INFO_CERT_H
 
-#include "flow_ir_builder.h"
-#include "flow_ir_io.h"
 #include "info.h"
 
 #include <stdio.h>
 
-typedef flow_ir_builder_ws_t info_cert_ws_t;
-
 /* ============================================================================
- * 1. Hunt: `alg-blindspot` (.lean, .fir, .json)
+ * 1. Hunt: `alg-blindspot` (.lean, .json)
  * ============================================================================ */
 
 static inline bool info_cert_emit_alg_lean(const info_hunt_alg_t *w, const char *path) {
@@ -42,64 +38,8 @@ static inline bool info_cert_emit_alg_lean(const info_hunt_alg_t *w, const char 
     return fclose(fp) == 0;
 }
 
-static inline bool info_cert_emit_alg_fir(const info_hunt_alg_t *w, const char *out_fir_path,
-                                          info_cert_ws_t *ws) {
-    if (w == NULL || ws == NULL) {
-        return false;
-    }
-    flow_ir_builder_init(ws, "info_lfsr16_step");
-    flow_ir_prog_t *p = &ws->ir_prog;
-    p->num_inputs = 1U;
-    p->inputs[0] = 0U;
-    p->vals[0].width = 16U;
-    p->vals[0].is_classical = 0U;
-    (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "state16");
-    p->num_vals = 1U;
-
-    uint32_t m1 = flow_ir_emit_const(p, 16U, UINT64_C(1), "m1");
-    uint32_t c1 = flow_ir_emit_const(p, 16U, UINT64_C(1), "c1");
-    uint32_t c2 = flow_ir_emit_const(p, 16U, UINT64_C(2), "c2");
-    uint32_t c3 = flow_ir_emit_const(p, 16U, UINT64_C(3), "c3");
-    uint32_t c5 = flow_ir_emit_const(p, 16U, UINT64_C(5), "c5");
-    uint32_t c15 = flow_ir_emit_const(p, 16U, UINT64_C(15), "c15");
-    uint32_t s1 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c1, "s1");
-    uint32_t s2 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c2, "s2");
-    uint32_t s3 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c3, "s3");
-    uint32_t s5 = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 16U, 0U, c5, "s5");
-    uint32_t x02 = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, 0U, s2, "x02");
-    uint32_t x35 = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s3, s5, "x35");
-    uint32_t xall = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, x02, x35, "xall");
-    uint32_t nbit = flow_ir_emit_op2(p, FLOW_IR_OP_AND_VEC, 16U, xall, m1, "nbit");
-    uint32_t top = flow_ir_emit_op2(p, FLOW_IR_OP_SHL_VAR, 16U, nbit, c15, "top");
-    uint32_t out_s = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 16U, s1, top, "next16");
-    if (out_s == UINT32_MAX) {
-        return false;
-    }
-    p->num_outputs = 1U;
-    p->outputs[0] = out_s;
-    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
-        return false;
-    }
-    bool match = true;
-    for (uint32_t i = 0U; i < 16U; i++) {
-        uint32_t s = ((uint32_t)w->init_state + i * UINT32_C(0x1111)) & UINT32_C(0xFFFF);
-        uint32_t nxt = ((s >> 0U) ^ (s >> 2U) ^ (s >> 3U) ^ (s >> 5U)) & UINT32_C(1);
-        uint32_t exp_s = (s >> 1U) | (nxt << 15U);
-        uint64_t inv[1] = {(uint64_t)s};
-        uint64_t outv[1] = {UINT64_C(0)};
-        if (!flow_ir_eval_u64(&ws->ir_reloaded, inv, outv) ||
-            (outv[0] & UINT64_C(0xFFFF)) != (uint64_t)exp_s) {
-            match = false;
-            break;
-        }
-    }
-    ws->ir_eval_ok = match;
-    return match;
-}
-
-static inline bool info_cert_emit_alg_json(const info_hunt_alg_t *w, const info_cert_ws_t *ws,
-                                           const char *path) {
-    if (w == NULL || ws == NULL || path == NULL) {
+static inline bool info_cert_emit_alg_json(const info_hunt_alg_t *w, const char *path) {
+    if (w == NULL || path == NULL) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
@@ -116,19 +56,17 @@ static inline bool info_cert_emit_alg_json(const info_hunt_alg_t *w, const info_
             "  \"alg_hits\": %llu,\n"
             "  \"init_state\": \"0x%04x\",\n"
             "  \"roundtrip_ok\": %u,\n"
-            "  \"merkle\": \"0x%016llx\",\n"
-            "  \"fir_wire_bytes\": %zu,\n"
-            "  \"fir_eval_ok\": %s\n"
+            "  \"merkle\": \"0x%016llx\"\n"
             "}\n",
             (unsigned long long)w->seed, (unsigned long long)w->stream_bytes,
             (unsigned long long)w->pure_ctx_bytes, (unsigned long long)w->full_alg_bytes,
             (unsigned long long)w->alg_hits, (unsigned)w->init_state, (unsigned)w->roundtrip_ok,
-            (unsigned long long)w->merkle, ws->wire_len, ws->ir_eval_ok ? "true" : "false");
+            (unsigned long long)w->merkle);
     return fclose(fp) == 0;
 }
 
 /* ============================================================================
- * 2. Hunt: `ctw-switch` (.lean, .fir, .json)
+ * 2. Hunt: `ctw-switch` (.lean, .json)
  * ============================================================================ */
 
 static inline bool info_cert_emit_ctw_lean(const info_hunt_ctw_t *w, const char *path) {
@@ -156,56 +94,8 @@ static inline bool info_cert_emit_ctw_lean(const info_hunt_ctw_t *w, const char 
     return fclose(fp) == 0;
 }
 
-static inline bool info_cert_emit_ctw_fir(const info_hunt_ctw_t *w, const char *out_fir_path,
-                                          info_cert_ws_t *ws) {
-    if (w == NULL || ws == NULL) {
-        return false;
-    }
-    flow_ir_builder_init(ws, "info_ctw_switch_sel");
-    flow_ir_prog_t *p = &ws->ir_prog;
-    p->num_inputs = 3U;
-    p->inputs[0] = 0U;
-    p->inputs[1] = 1U;
-    p->inputs[2] = 2U;
-    p->vals[0].width = 1U;
-    p->vals[1].width = 8U;
-    p->vals[2].width = 8U;
-    (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "sw_flag");
-    (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "regime0_p");
-    (void)snprintf(p->vals[2].name, sizeof(p->vals[2].name), "regime1_p");
-    p->num_vals = 3U;
-
-    uint32_t chosen = flow_ir_emit_sel(p, 8U, 0U, 1U, 2U, "p_active");
-    if (chosen == UINT32_MAX) {
-        return false;
-    }
-    p->num_outputs = 1U;
-    p->outputs[0] = chosen;
-    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
-        return false;
-    }
-    bool match = true;
-    for (uint32_t sw = 0U; sw < 2U; sw++) {
-        for (uint32_t v = 0U; v < 4U; v++) {
-            uint64_t r0 = UINT64_C(224) - (uint64_t)v * UINT64_C(16);
-            uint64_t r1 = UINT64_C(32) + (uint64_t)v * UINT64_C(16);
-            uint64_t inv[3] = {(uint64_t)sw, r0, r1};
-            uint64_t outv[1] = {UINT64_C(0)};
-            uint64_t exp_v = (sw != 0U) ? r1 : r0;
-            if (!flow_ir_eval_u64(&ws->ir_reloaded, inv, outv) ||
-                (outv[0] & UINT64_C(0xFF)) != exp_v) {
-                match = false;
-                break;
-            }
-        }
-    }
-    ws->ir_eval_ok = match;
-    return match;
-}
-
-static inline bool info_cert_emit_ctw_json(const info_hunt_ctw_t *w, const info_cert_ws_t *ws,
-                                           const char *path) {
-    if (w == NULL || ws == NULL || path == NULL) {
+static inline bool info_cert_emit_ctw_json(const info_hunt_ctw_t *w, const char *path) {
+    if (w == NULL || path == NULL) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
@@ -222,20 +112,17 @@ static inline bool info_cert_emit_ctw_json(const info_hunt_ctw_t *w, const info_
             "  \"sw_bits_q12\": %llu,\n"
             "  \"reg_diff_q12\": %llu,\n"
             "  \"sw_dominates\": %u,\n"
-            "  \"merkle\": \"0x%016llx\",\n"
-            "  \"fir_wire_bytes\": %zu,\n"
-            "  \"fir_eval_ok\": %s\n"
+            "  \"merkle\": \"0x%016llx\"\n"
             "}\n",
             (unsigned long long)w->seed, (unsigned long long)w->len,
             (unsigned long long)w->switch_pos, (unsigned long long)w->ctw_bits_q12,
             (unsigned long long)w->sw_bits_q12, (unsigned long long)w->reg_diff_q12,
-            (unsigned)w->sw_dominates, (unsigned long long)w->merkle, ws->wire_len,
-            ws->ir_eval_ok ? "true" : "false");
+            (unsigned)w->sw_dominates, (unsigned long long)w->merkle);
     return fclose(fp) == 0;
 }
 
 /* ============================================================================
- * 3. Hunt: `delsarte-gap` (.lean, .fir, .json)
+ * 3. Hunt: `delsarte-gap` (.lean, .json)
  * ============================================================================ */
 
 static inline bool info_cert_emit_delsarte_lean(const info_hunt_delsarte_t *w, const char *path) {
@@ -285,50 +172,8 @@ static inline bool info_cert_emit_delsarte_lean(const info_hunt_delsarte_t *w, c
     return fclose(fp) == 0;
 }
 
-static inline bool info_cert_emit_delsarte_fir(const info_hunt_delsarte_t *w,
-                                               const char *out_fir_path, info_cert_ws_t *ws) {
-    if (w == NULL || ws == NULL) {
-        return false;
-    }
-    flow_ir_builder_init(ws, "info_code_xor_dist");
-    flow_ir_prog_t *p = &ws->ir_prog;
-    p->num_inputs = 2U;
-    p->inputs[0] = 0U;
-    p->inputs[1] = 1U;
-    p->vals[0].width = 7U;
-    p->vals[1].width = 7U;
-    (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "cw_a");
-    (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "cw_b");
-    p->num_vals = 2U;
-
-    uint32_t diff = flow_ir_emit_op2(p, FLOW_IR_OP_XOR_VEC, 7U, 0U, 1U, "syndrome");
-    if (diff == UINT32_MAX) {
-        return false;
-    }
-    p->num_outputs = 1U;
-    p->outputs[0] = diff;
-    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
-        return false;
-    }
-    bool match = true;
-    uint32_t limit = (w->searu_size < 16U) ? (uint32_t)w->searu_size : 16U;
-    for (uint32_t i = 0U; i < limit; i++) {
-        uint32_t j = (i + 1U < limit) ? (i + 1U) : 0U;
-        uint64_t inv[2] = {(uint64_t)w->codewords[i], (uint64_t)w->codewords[j]};
-        uint64_t outv[1] = {UINT64_C(0)};
-        uint64_t exp_d = (uint64_t)(w->codewords[i] ^ w->codewords[j]);
-        if (!flow_ir_eval_u64(&ws->ir_reloaded, inv, outv) || (outv[0] & 0x7FU) != exp_d) {
-            match = false;
-            break;
-        }
-    }
-    ws->ir_eval_ok = match;
-    return match;
-}
-
-static inline bool info_cert_emit_delsarte_json(const info_hunt_delsarte_t *w,
-                                                const info_cert_ws_t *ws, const char *path) {
-    if (w == NULL || ws == NULL || path == NULL) {
+static inline bool info_cert_emit_delsarte_json(const info_hunt_delsarte_t *w, const char *path) {
+    if (w == NULL || path == NULL) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
@@ -346,20 +191,17 @@ static inline bool info_cert_emit_delsarte_json(const info_hunt_delsarte_t *w,
             "  \"delsarte_den\": %llu,\n"
             "  \"hamming_ub\": %llu,\n"
             "  \"dual_ok\": %u,\n"
-            "  \"merkle\": \"0x%016llx\",\n"
-            "  \"fir_wire_bytes\": %zu,\n"
-            "  \"fir_eval_ok\": %s\n"
+            "  \"merkle\": \"0x%016llx\"\n"
             "}\n",
             (unsigned long long)w->seed, (unsigned)w->n, (unsigned)w->d,
             (unsigned long long)w->searu_size, (unsigned long long)w->delsarte_num,
             (unsigned long long)w->delsarte_den, (unsigned long long)w->hamming_ub,
-            (unsigned)w->dual_ok, (unsigned long long)w->merkle, ws->wire_len,
-            ws->ir_eval_ok ? "true" : "false");
+            (unsigned)w->dual_ok, (unsigned long long)w->merkle);
     return fclose(fp) == 0;
 }
 
 /* ============================================================================
- * 4. Hunt: `balke-pearl` (.lean, .fir, .json)
+ * 4. Hunt: `balke-pearl` (.lean, .json)
  * ============================================================================ */
 
 static inline bool info_cert_emit_bp_lean(const info_hunt_bp_t *w, const char *path) {
@@ -389,53 +231,8 @@ static inline bool info_cert_emit_bp_lean(const info_hunt_bp_t *w, const char *p
     return fclose(fp) == 0;
 }
 
-static inline bool info_cert_emit_bp_fir(const info_hunt_bp_t *w, const char *out_fir_path,
-                                         info_cert_ws_t *ws) {
-    if (w == NULL || ws == NULL) {
-        return false;
-    }
-    flow_ir_builder_init(ws, "info_bp_natural_mux");
-    flow_ir_prog_t *p = &ws->ir_prog;
-    p->num_inputs = 3U;
-    p->inputs[0] = 0U;
-    p->inputs[1] = 1U;
-    p->inputs[2] = 2U;
-    p->vals[0].width = 1U;
-    p->vals[1].width = 16U;
-    p->vals[2].width = 16U;
-    (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "bound_sel");
-    (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "bp_lo_u16");
-    (void)snprintf(p->vals[2].name, sizeof(p->vals[2].name), "bp_hi_u16");
-    p->num_vals = 3U;
-
-    uint32_t out_b = flow_ir_emit_sel(p, 16U, 0U, 1U, 2U, "bp_bound");
-    if (out_b == UINT32_MAX) {
-        return false;
-    }
-    p->num_outputs = 1U;
-    p->outputs[0] = out_b;
-    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
-        return false;
-    }
-    bool match = true;
-    uint32_t lo16 = (uint32_t)((int32_t)w->low_num + 256);
-    uint32_t hi16 = (uint32_t)((int32_t)w->high_num + 256);
-    for (uint32_t sel = 0U; sel < 2U; sel++) {
-        uint64_t inv[3] = {(uint64_t)sel, (uint64_t)lo16, (uint64_t)hi16};
-        uint64_t outv[1] = {UINT64_C(0)};
-        uint64_t exp_b = (sel != 0U) ? (uint64_t)hi16 : (uint64_t)lo16;
-        if (!flow_ir_eval_u64(&ws->ir_reloaded, inv, outv) || (outv[0] & 0xFFFFU) != exp_b) {
-            match = false;
-            break;
-        }
-    }
-    ws->ir_eval_ok = match;
-    return match;
-}
-
-static inline bool info_cert_emit_bp_json(const info_hunt_bp_t *w, const info_cert_ws_t *ws,
-                                          const char *path) {
-    if (w == NULL || ws == NULL || path == NULL) {
+static inline bool info_cert_emit_bp_json(const info_hunt_bp_t *w, const char *path) {
+    if (w == NULL || path == NULL) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
@@ -452,19 +249,16 @@ static inline bool info_cert_emit_bp_json(const info_hunt_bp_t *w, const info_ce
             "  \"true_num\": %lld,\n"
             "  \"natural_bound_ok\": %u,\n"
             "  \"obs_equiv_ok\": %u,\n"
-            "  \"merkle\": \"0x%016llx\",\n"
-            "  \"fir_wire_bytes\": %zu,\n"
-            "  \"fir_eval_ok\": %s\n"
+            "  \"merkle\": \"0x%016llx\"\n"
             "}\n",
             (unsigned long long)w->seed, (long long)w->low_num, (long long)w->high_num,
             (unsigned long long)w->den, (long long)w->true_num, (unsigned)w->natural_bound_ok,
-            (unsigned)w->obs_equiv_ok, (unsigned long long)w->merkle, ws->wire_len,
-            ws->ir_eval_ok ? "true" : "false");
+            (unsigned)w->obs_equiv_ok, (unsigned long long)w->merkle);
     return fclose(fp) == 0;
 }
 
 /* ============================================================================
- * 5. Hunt: `causal-mdl` (.lean, .fir, .json)
+ * 5. Hunt: `causal-mdl` (.lean, .json)
  * ============================================================================ */
 
 static inline bool info_cert_emit_causal_mdl_lean(const info_hunt_causal_mdl_t *w,
@@ -493,45 +287,9 @@ static inline bool info_cert_emit_causal_mdl_lean(const info_hunt_causal_mdl_t *
     return fclose(fp) == 0;
 }
 
-static inline bool info_cert_emit_causal_mdl_fir(const info_hunt_causal_mdl_t *w,
-                                                 const char *out_fir_path, info_cert_ws_t *ws) {
-    if (w == NULL || ws == NULL) {
-        return false;
-    }
-    flow_ir_builder_init(ws, "info_causal_mdl_cmp");
-    flow_ir_prog_t *p = &ws->ir_prog;
-    p->num_inputs = 2U;
-    p->inputs[0] = 0U;
-    p->inputs[1] = 1U;
-    p->vals[0].width = 32U;
-    p->vals[1].width = 32U;
-    (void)snprintf(p->vals[0].name, sizeof(p->vals[0].name), "l_xy_q12");
-    (void)snprintf(p->vals[1].name, sizeof(p->vals[1].name), "l_yx_q12");
-    p->num_vals = 2U;
-
-    uint32_t sh32 = flow_ir_emit_const(p, 8U, UINT64_C(32), "sh32");
-    uint32_t diff33 = flow_ir_emit_op2(p, FLOW_IR_OP_SUB, 33U, 0U, 1U, "diff33");
-    uint32_t d = flow_ir_emit_op2(p, FLOW_IR_OP_SHR_VAR, 1U, diff33, sh32, "dir_x_to_y");
-    if (d == UINT32_MAX) {
-        return false;
-    }
-    p->num_outputs = 1U;
-    p->outputs[0] = d;
-    if (!flow_ir_builder_seal_and_write(ws, out_fir_path)) {
-        return false;
-    }
-    uint64_t inv[2] = {w->lxy_total_q12 & UINT64_C(0xFFFFFFFF),
-                       w->lyx_total_q12 & UINT64_C(0xFFFFFFFF)};
-    uint64_t outv[1] = {UINT64_C(0)};
-    bool match = flow_ir_eval_u64(&ws->ir_reloaded, inv, outv) &&
-                 ((outv[0] & 1U) == (w->lxy_total_q12 < w->lyx_total_q12 ? UINT64_C(1) : 0U));
-    ws->ir_eval_ok = match;
-    return match;
-}
-
 static inline bool info_cert_emit_causal_mdl_json(const info_hunt_causal_mdl_t *w,
-                                                  const info_cert_ws_t *ws, const char *path) {
-    if (w == NULL || ws == NULL || path == NULL) {
+                                                  const char *path) {
+    if (w == NULL || path == NULL) {
         return false;
     }
     FILE *fp = fopen(path, "wb");
@@ -550,16 +308,13 @@ static inline bool info_cert_emit_causal_mdl_json(const info_hunt_causal_mdl_t *
             "  \"lxy_total_q12\": %llu,\n"
             "  \"lyx_total_q12\": %llu,\n"
             "  \"dir_recovered\": %u,\n"
-            "  \"merkle\": \"0x%016llx\",\n"
-            "  \"fir_wire_bytes\": %zu,\n"
-            "  \"fir_eval_ok\": %s\n"
+            "  \"merkle\": \"0x%016llx\"\n"
             "}\n",
             (unsigned long long)w->seed, (unsigned long long)w->stream_bytes,
             (unsigned long long)w->lx_bits_q12, (unsigned long long)w->ly_bits_q12,
             (unsigned long long)w->ly_given_x_bits_q12, (unsigned long long)w->lx_given_y_bits_q12,
             (unsigned long long)w->lxy_total_q12, (unsigned long long)w->lyx_total_q12,
-            (unsigned)w->dir_recovered, (unsigned long long)w->merkle, ws->wire_len,
-            ws->ir_eval_ok ? "true" : "false");
+            (unsigned)w->dir_recovered, (unsigned long long)w->merkle);
     return fclose(fp) == 0;
 }
 

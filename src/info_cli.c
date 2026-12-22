@@ -13,7 +13,6 @@
 static info_codec_ws_t g_ws;
 static info_hutter_ws_t g_hutter_ws;
 static info_hutter_state_t g_hutter_st;
-static info_cert_ws_t g_cert_ws;
 static info_alpha_ws_t g_alpha_ws;
 static info_mdl_sample_t g_mdl_samples[8192];
 static info_mdl_spec_t g_mdl_spec;
@@ -66,7 +65,29 @@ static bool info_has_flag(int argc, char **argv, int start, const char *flag) {
 }
 
 static bool info_read_file(const char *path, uint8_t *dst, size_t cap, size_t *out_len) {
-    return flow_ir_read_bytes_file(path, dst, cap, out_len);
+    if (path == NULL || dst == NULL || out_len == NULL) {
+        return false;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        return false;
+    }
+    size_t total = 0U;
+    while (total < cap) {
+        size_t got = fread(dst + total, 1U, cap - total, fp);
+        total += got;
+        if (got == 0U || feof(fp) != 0 || ferror(fp) != 0) {
+            break;
+        }
+    }
+    int extra = fgetc(fp);
+    int err = ferror(fp);
+    int cls = fclose(fp);
+    if (err != 0 || cls != 0 || extra != EOF) {
+        return false;
+    }
+    *out_len = total;
+    return true;
 }
 
 static bool info_write_file(const char *path, const uint8_t *src, size_t len) {
@@ -323,36 +344,32 @@ static uint32_t test_t11_t16_theory_and_certs(void) {
     if (ev_sw.spike_offset < 512U || ev_sw.spike_offset > 528U || ev_sw.max_surprise_q12 < 8192U) {
         fails++;
     }
-    /* T15: All 5 hunt witnesses + linear FIR1 cert checks */
+    /* T15: All 5 hunt witness checks */
     info_hunt_alg_t ha;
     info_hunt_alg_blindspot(UINT64_C(0x1337), &g_ws, g_buf_a, g_buf_b, g_buf_c, sizeof(g_buf_b),
                             &ha);
     if (ha.roundtrip_ok != 1U || ha.full_alg_bytes >= ha.pure_ctx_bytes ||
-        !info_cert_emit_alg_fir(&ha, NULL, &g_cert_ws) || !g_cert_ws.ir_eval_ok) {
+        ha.merkle == UINT64_C(0)) {
         fails++;
     }
     info_hunt_ctw_t hc;
     info_hunt_ctw_switch(UINT64_C(0x1337), &hc);
-    if (hc.sw_dominates != 1U || !info_cert_emit_ctw_fir(&hc, NULL, &g_cert_ws) ||
-        !g_cert_ws.ir_eval_ok) {
+    if (hc.sw_dominates != 1U || hc.merkle == UINT64_C(0)) {
         fails++;
     }
     info_hunt_delsarte_t hd;
     info_hunt_delsarte_gap(UINT64_C(0x73), &hd);
-    if (hd.dual_ok != 1U || hd.searu_size < 16U ||
-        !info_cert_emit_delsarte_fir(&hd, NULL, &g_cert_ws) || !g_cert_ws.ir_eval_ok) {
+    if (hd.dual_ok != 1U || hd.searu_size < 16U || hd.merkle == UINT64_C(0)) {
         fails++;
     }
     info_hunt_bp_t hb;
     info_hunt_balke_pearl(UINT64_C(0x42), &hb);
-    if (hb.natural_bound_ok != 1U || !info_cert_emit_bp_fir(&hb, NULL, &g_cert_ws) ||
-        !g_cert_ws.ir_eval_ok) {
+    if (hb.natural_bound_ok != 1U || hb.merkle == UINT64_C(0)) {
         fails++;
     }
     info_hunt_causal_mdl_t hm;
     info_hunt_causal_mdl(UINT64_C(0x55), &g_ws, g_buf_a, g_buf_b, &hm);
-    if (hm.dir_recovered != 1U || !info_cert_emit_causal_mdl_fir(&hm, NULL, &g_cert_ws) ||
-        !g_cert_ws.ir_eval_ok) {
+    if (hm.dir_recovered != 1U || hm.merkle == UINT64_C(0)) {
         fails++;
     }
     /* T16: FLOW POD ABI layout & hash check (32-byte InfoEvalResult, zero .olean dependency) */
@@ -1180,7 +1197,7 @@ static int info_cmd_selftest(void) {
                      test_t22_superposition_storage() + test_t23_distill_mdl_spec();
     uint32_t total = f_prim + f_codec + f_sep + f_thy + f_mdl;
     printf("[selftest] T1..T4(prim)=%s T5..T7(codec)=%s T8..T10(alg_sep)=%s "
-           "T11..T23(ctw/delsarte/causal/fir/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl/"
+           "T11..T23(ctw/delsarte/causal/hunt/alpha_mdl/lean_expr/inf2/num_mdl/fast_mdl/"
            "superpos/distill)=%s | fails=%u\n",
            f_prim == 0U ? "PASS" : "FAIL", f_codec == 0U ? "PASS" : "FAIL",
            f_sep == 0U ? "PASS" : "FAIL", (f_thy + f_mdl) == 0U ? "PASS" : "FAIL", (unsigned)total);
@@ -1776,7 +1793,6 @@ static int info_cmd_hunt(int argc, char **argv) {
     const char *mode = argv[2];
     const char *seed_s = info_parse_opt(argc, argv, 3, "--seed");
     const char *out_lean = info_parse_opt(argc, argv, 3, "--out-lean");
-    const char *out_fir = info_parse_opt(argc, argv, 3, "--out-fir");
     const char *out_json = info_parse_opt(argc, argv, 3, "--out-json");
     uint64_t seed = UINT64_C(0x1337);
     if (seed_s != NULL && !info_parse_u64(seed_s, &seed)) {
@@ -1787,13 +1803,10 @@ static int info_cmd_hunt(int argc, char **argv) {
     if (info_cstr_eq(mode, "alg-blindspot")) {
         info_hunt_alg_t w;
         info_hunt_alg_blindspot(seed, &g_ws, g_buf_a, g_buf_b, g_buf_c, sizeof(g_buf_b), &w);
-        if (!info_cert_emit_alg_fir(&w, out_fir, &g_cert_ws)) {
-            return 1;
-        }
         if (out_lean != NULL && !info_cert_emit_alg_lean(&w, out_lean)) {
             return 1;
         }
-        if (out_json != NULL && !info_cert_emit_alg_json(&w, &g_cert_ws, out_json)) {
+        if (out_json != NULL && !info_cert_emit_alg_json(&w, out_json)) {
             return 1;
         }
         printf("[hunt alg-blindspot] ctx=%lluB alg=%lluB hits=%llu merkle=0x%016llx\n",
@@ -1804,13 +1817,10 @@ static int info_cmd_hunt(int argc, char **argv) {
     if (info_cstr_eq(mode, "ctw-switch")) {
         info_hunt_ctw_t w;
         info_hunt_ctw_switch(seed, &w);
-        if (!info_cert_emit_ctw_fir(&w, out_fir, &g_cert_ws)) {
-            return 1;
-        }
         if (out_lean != NULL && !info_cert_emit_ctw_lean(&w, out_lean)) {
             return 1;
         }
-        if (out_json != NULL && !info_cert_emit_ctw_json(&w, &g_cert_ws, out_json)) {
+        if (out_json != NULL && !info_cert_emit_ctw_json(&w, out_json)) {
             return 1;
         }
         printf("[hunt ctw-switch] ctw=%llu sw=%llu dom=%u merkle=0x%016llx\n",
@@ -1821,13 +1831,10 @@ static int info_cmd_hunt(int argc, char **argv) {
     if (info_cstr_eq(mode, "delsarte-gap")) {
         info_hunt_delsarte_t w;
         info_hunt_delsarte_gap(seed, &w);
-        if (!info_cert_emit_delsarte_fir(&w, out_fir, &g_cert_ws)) {
-            return 1;
-        }
         if (out_lean != NULL && !info_cert_emit_delsarte_lean(&w, out_lean)) {
             return 1;
         }
-        if (out_json != NULL && !info_cert_emit_delsarte_json(&w, &g_cert_ws, out_json)) {
+        if (out_json != NULL && !info_cert_emit_delsarte_json(&w, out_json)) {
             return 1;
         }
         printf("[hunt delsarte-gap] n=%u d=%u searu=%llu ub=%llu/%llu dual=%u\n", (unsigned)w.n,
@@ -1838,13 +1845,10 @@ static int info_cmd_hunt(int argc, char **argv) {
     if (info_cstr_eq(mode, "balke-pearl")) {
         info_hunt_bp_t w;
         info_hunt_balke_pearl(seed, &w);
-        if (!info_cert_emit_bp_fir(&w, out_fir, &g_cert_ws)) {
-            return 1;
-        }
         if (out_lean != NULL && !info_cert_emit_bp_lean(&w, out_lean)) {
             return 1;
         }
-        if (out_json != NULL && !info_cert_emit_bp_json(&w, &g_cert_ws, out_json)) {
+        if (out_json != NULL && !info_cert_emit_bp_json(&w, out_json)) {
             return 1;
         }
         printf("[hunt balke-pearl] interval=[%lld,%lld]/%llu true=%lld ok=%u\n",
@@ -1855,13 +1859,10 @@ static int info_cmd_hunt(int argc, char **argv) {
     if (info_cstr_eq(mode, "causal-mdl")) {
         info_hunt_causal_mdl_t w;
         info_hunt_causal_mdl(seed, &g_ws, g_buf_a, g_buf_b, &w);
-        if (!info_cert_emit_causal_mdl_fir(&w, out_fir, &g_cert_ws)) {
-            return 1;
-        }
         if (out_lean != NULL && !info_cert_emit_causal_mdl_lean(&w, out_lean)) {
             return 1;
         }
-        if (out_json != NULL && !info_cert_emit_causal_mdl_json(&w, &g_cert_ws, out_json)) {
+        if (out_json != NULL && !info_cert_emit_causal_mdl_json(&w, out_json)) {
             return 1;
         }
         printf("[hunt causal-mdl] lxy_q12=%llu lyx_q12=%llu ok=%u\n",
@@ -2843,7 +2844,7 @@ int main(int argc, char **argv) {
             "  info distill-spec <in.json> [--penalty-bits <u64>] [--novel-thresh-bits <u64>] "
             "[--out-json <p>]\n"
             "  info hunt <alg-blindspot|ctw-switch|delsarte-gap|balke-pearl|causal-mdl> "
-            "[--seed <u64>] [--out-lean <p>] [--out-fir <p>] [--out-json <p>]\n");
+            "[--seed <u64>] [--out-lean <p>] [--out-json <p>]\n");
         return is_help ? 0 : 1;
     }
     if (info_cstr_eq(argv[1], "selftest")) {
