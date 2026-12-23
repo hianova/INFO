@@ -7,7 +7,7 @@ A concise, rigorous synthesis linking four verified layers across `INFO/`, `FLOW
 3. **Nonlinear Scissor (`MC ≥ 1`, AND-gates)** — breakdown of $\mathbb{F}_2$-affine closure, Note `000144`'s two-input differential-subspace lower bound ($3n/2 - O(\log n)$), Walsh-Hadamard spectral collapse, and round-reduced cryptographic approximate-degree phase transitions.
 4. **NP Emergence (Sheaf $H^1$ Obstruction)** — locally satisfiable constraints whose global Čech gluing fails due to nonzero holonomy ($H^1 \neq 0$), separating $O(1)$ local verification from global section synthesis.
 
-> **Verification scope:** All cited Lean theorems reside in existing verified modules or the two newly created pure-`Init` Lean 4.37.1 files (`INFO/Info/CompressionPhaseTransition.lean`, 1031 lines; `Crystal/Crystal/MultiplicativePhase.lean`, 1850 lines), both checked with zero `import`, zero `sorry`, zero `axiom`, zero `native_decide`, zero `set_option`, zero `admit`, and zero emitted `.olean` files. `FLOW/core/` and `Crystal/refs/crypto-notes/` were inspected strictly read-only.
+> **Verification scope:** All cited Lean theorems reside in existing verified modules or the two newly created pure-`Init` Lean 4.37.1 files (`INFO/Info/CompressionPhaseTransition.lean`, 1527 lines; `Crystal/Crystal/MultiplicativePhase.lean`, 1850 lines), both checked with zero `import`, zero `sorry`, zero `axiom`, zero `native_decide`, zero `set_option`, zero `admit`, and zero emitted `.olean` files. `FLOW/core/` and `Crystal/refs/crypto-notes/` were inspected strictly read-only.
 
 ```mermaid
 flowchart LR
@@ -24,7 +24,7 @@ In the zero-multiplicative-complexity regime, computation and representation rem
 
 ### Key Sources
 - [SuperpositionStorage.lean](file:///Users/kuangtalin/Documents/nature/INFO/Info/SuperpositionStorage.lean) (2234 lines) — dual-basis Parseval storage, interference frames, no-cloning / Holevo ceilings, and `AME(4,6)` perfect-tensor erasure coding.
-- [CompressionPhaseTransition.lean](file:///Users/kuangtalin/Documents/nature/INFO/Info/CompressionPhaseTransition.lean) (1031 lines, namespace `Info.CompressionPhaseTransition`, Section 1) — pure-`Init` $\mathbb{F}_2$ affine algebra and linear-cycle solvability.
+- [CompressionPhaseTransition.lean](file:///Users/kuangtalin/Documents/nature/INFO/Info/CompressionPhaseTransition.lean) (1527 lines, namespace `Info.CompressionPhaseTransition`, Section 1) — pure-`Init` $\mathbb{F}_2$ affine algebra and linear-cycle solvability.
 - [MultiplicativePhase.lean](file:///Users/kuangtalin/Documents/nature/Crystal/Crystal/MultiplicativePhase.lean) (1850 lines, namespace `Crystal.MultiplicativePhase`, Sections 1–3) — exact equivalence between `MC = 0` and $\mathbb{F}_2$-affineness.
 
 ### Verified Results
@@ -144,6 +144,31 @@ Tested empirically across `nature` using `auditor phase` v3 ([aud_phase.c](file:
    - `FLOW/core/` POD/Ring-0 boundaries act as engineered topological cuts that sever global cross-module dependency cycles, keeping subsystems in the `H¹ = 0` locally verifiable regime. This motivates **inter-procedural gluing** across module boundaries as the natural next empirical probe.
 3. **Solver Blindspot Separation (`F2-Gauss` vs `Z3 QF_BV`)**
    - `MATH` / `math_xorshift64` (`Linear=6`, `Mask=0`, `AlgNL=0`, `mu=0.000`, `betti1=0`) triggered **`318` raw Z3 CDCL conflicts**, yet **`f2_gauss_solve_64`** solves it with **`0` conflicts** (`LINEAR_POD`), reducing total conflicts from `1927` raw CDCL to `1609` debiased `alg_conflicts` (`6` functions solved by $\mathbb{F}_2$-Gauss overall). `auditor phase` now retains this dual-oracle check permanently to distinguish genuine algebraic hardness from CDCL solver blindspots.
+
+---
+
+## Section 9 — Dual SAT/UNSAT Refutation Certificate Phase Separation
+
+While Sections 1–4 establish *obstructions* to global gluing (`cycleHolonomy c = true`, `HolonomyObstruction`, `borromeanAndSheaf`), Section 9 of [CompressionPhaseTransition.lean](file:///Users/kuangtalin/Documents/nature/INFO/Info/CompressionPhaseTransition.lean) (lines 1031–1527, pure-`Init`, zero `import`, zero `sorry`, zero `axiom`, zero `native_decide`, zero `set_option`, zero `admit`) formalizes **dual SAT/UNSAT certificate theory**: in the linear `MC = 0` regime, unsatisfiability admits short, polynomial-time-verifiable $\mathbb{F}_2$ refutation certificates (`0 = 1`), yielding exact SAT-or-refutation duality; in the nonlinear `MC ≥ 1` regime (`borromeanAndSheaf`), local and pairwise consistency coexist with global UNSAT outside linear row cancellation.
+
+### Core Definitions & Verifier
+- **`dotF2Prefix` / `dotF2` / `unitVec`** — $\mathbb{F}_2$ inner product over `Vec n`, with linearity lemmas `dotF2_zero_left`, `dotF2_xor_left`, and coordinate extraction `dotF2_unitVec`.
+- **`XorRow` / `SatisfiesXorRow` / `SatisfiesXorSystem` / `combineXorRows`** — linear constraint rows `⟨coeffs, x⟩ = rhs` over $\mathbb{F}_2^n$ and masked XOR linear combinations (`combineXorRows_sound`).
+- **`XorRefutationCert rows`** — explicit refutation certificate holding a selector `mask : List Bool` with `len_eq : mask.length = rows.length`, `coeffs_zero : (combineXorRows rows mask).coeffs = vecZero n`, and `rhs_one : (combineXorRows rows mask).rhs = true`.
+- **`vecIsZeroPrefix` / `vecIsZeroBool` / `checkXorRefutation`** — computable $O(m \cdot n)$ certificate checker with soundness `vecIsZeroBool_eq_true_iff` and `checkXorRefutation_sound`.
+- **`xorEdgeRow` / `xorCycleSheaf` / `edgeSheafRowsAux` / `edgeSheafRows` / `xorCycleRows`** — exact translation from `EdgeSheaf` and scalar XOR cycles to linear `XorRow` systems (`satisfiesXorRow_xorEdgeRow`, `edgeSheafRows_length`, `satisfiesXorSystem_edgeSheafRows_iff`, `satisfiesXorSystem_xorCycleRows_iff`).
+
+### Verified Duality & Phase-Separation Results
+
+| Result | Kind | Summary |
+|---|---|---|
+| `xorRefutation_implies_unsat` | `theorem` | Soundness: any valid `XorRefutationCert rows` implies `¬ ∃ x : Vec n, SatisfiesXorSystem rows x` (derives `0 = 1`). |
+| `frustratedTriangle_has_xorRefutation` | `def` | Explicit witness `mask := [true, true, true]` (length `3`) certifying `edgeSheafRows frustratedTriangle` is UNSAT. |
+| `frustratedTriangle_unsat_via_cert` | `theorem` | Direct soundness corollary proving `¬ ∃ g : Vec 3, EdgeGlobalSection frustratedTriangle g` solely from the certificate. |
+| `xorCycle_holonomy_true_has_xorRefutation` | `def` | General all-ones witness `List.replicate n true` certifying any scalar XOR cycle with `cycleHolonomy c = true`. |
+| `xorCycle_sat_or_xorRefutation` | `theorem` | Exact constructive disjunction for linear XOR cycles (`MC = 0`): `(∃ x, SatisfiesXorCycle hn c x) ∨ Nonempty (XorRefutationCert (xorCycleRows hn c))`. |
+| `xorCycle_exact_duality` | `theorem` | Soundness & completeness on XOR cycles: `Nonempty (XorRefutationCert (xorCycleRows hn c)) ↔ ¬ ∃ x, SatisfiesXorCycle hn c x`. |
+| `dual_sat_unsat_phase_separation` | `theorem` | Connects the linear `MC = 0` exact certifiable dual regime (`xor2`, `xorCycle` duality, `xorRefutation_implies_unsat`, `consistentTriangle`, `frustratedTriangle` with `checkXorRefutation ... [true, true, true] = true`) with the nonlinear `MC ≥ 1` / `borromeanAndSheaf` obstruction regime (`¬ IsF2Affine and2`, `borromeanPatch_not_f2Affine`, `LocallySat`, `PairwiseSat`, every site free, yet no global section). |
 
 ---
 

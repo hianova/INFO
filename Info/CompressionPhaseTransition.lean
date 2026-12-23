@@ -1028,4 +1028,500 @@ theorem compression_to_np_phase_separation :
      borromeanAndSheaf_pairwise_sat,
      borromeanAndSheaf_no_global_section⟩⟩⟩
 
+/-! ## Section 9: Dual SAT/UNSAT Refutation Certificate Phase Separation -/
+
+/-- Partial `F₂` inner product over coordinates `0, 1, ..., k - 1`. -/
+def dotF2Prefix {n : Nat} (a x : Vec n) : Nat → Bool
+  | 0 => false
+  | k + 1 =>
+    if h : k < n then xor (dotF2Prefix a x k) (and (a ⟨k, h⟩) (x ⟨k, h⟩))
+    else dotF2Prefix a x k
+
+/-- `F₂` inner product `∑_{i=0}^{n-1} (a_i ∧ x_i) mod 2`. -/
+def dotF2 {n : Nat} (a x : Vec n) : Bool := dotF2Prefix a x n
+
+private theorem bool_xor_and_dist (a b c : Bool) :
+    and (xor a b) c = xor (and a c) (and b c) := by
+  cases a <;> cases b <;> cases c <;> rfl
+
+private theorem bool_xor_rearrange4 (p1 p2 q1 q2 : Bool) :
+    xor (xor p1 p2) (xor q1 q2) = xor (xor p1 q1) (xor p2 q2) := by
+  cases p1 <;> cases p2 <;> cases q1 <;> cases q2 <;> rfl
+
+private theorem bool_xor_edge_chain (a b d : Bool) :
+    xor (xor a b) (xor d a) = xor d b := by
+  cases a <;> cases b <;> cases d <;> rfl
+
+private theorem dotF2Prefix_zero_left {n : Nat} (x : Vec n) :
+    ∀ k : Nat, dotF2Prefix (vecZero n) x k = false := by
+  intro k
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    unfold dotF2Prefix
+    split
+    · rw [ih]; rfl
+    · exact ih
+
+/-- Zero coefficient vector always evaluates to `false` under `dotF2`. -/
+theorem dotF2_zero_left {n : Nat} (x : Vec n) : dotF2 (vecZero n) x = false :=
+  dotF2Prefix_zero_left x n
+
+private theorem dotF2Prefix_xor_left {n : Nat} (a b x : Vec n) :
+    ∀ k : Nat, dotF2Prefix (vecXor a b) x k =
+      xor (dotF2Prefix a x k) (dotF2Prefix b x k) := by
+  intro k
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    unfold dotF2Prefix
+    split
+    · rw [ih]
+      change xor (xor (dotF2Prefix a x k) (dotF2Prefix b x k))
+                 (and (xor (a ⟨k, _⟩) (b ⟨k, _⟩)) (x ⟨k, _⟩)) =
+             xor (xor (dotF2Prefix a x k) (and (a ⟨k, _⟩) (x ⟨k, _⟩)))
+                 (xor (dotF2Prefix b x k) (and (b ⟨k, _⟩) (x ⟨k, _⟩)))
+      rw [bool_xor_and_dist, bool_xor_rearrange4]
+    · exact ih
+
+/-- `dotF2` is `F₂`-linear in its coefficient vector. -/
+theorem dotF2_xor_left {n : Nat} (a b x : Vec n) :
+    dotF2 (vecXor a b) x = xor (dotF2 a x) (dotF2 b x) :=
+  dotF2Prefix_xor_left a b x n
+
+/-- Standard basis vector `e_u ∈ F₂ⁿ` (equal to `true` solely at coordinate `u`). -/
+def unitVec {n : Nat} (u : Fin n) : Vec n :=
+  fun i => if i = u then true else false
+
+private theorem dotF2Prefix_unitVec_le {n : Nat} (u : Fin n) (x : Vec n) :
+    ∀ k : Nat, k ≤ u.val → dotF2Prefix (unitVec u) x k = false := by
+  intro k
+  induction k with
+  | zero => intro _; rfl
+  | succ k ih =>
+    intro hle
+    have hk_le : k ≤ u.val := Nat.le_trans (Nat.le_succ k) hle
+    have hne : k ≠ u.val := Nat.ne_of_lt (Nat.lt_of_succ_le hle)
+    unfold dotF2Prefix
+    split
+    · rw [ih hk_le]
+      have hfin_ne : (⟨k, ‹k < n›⟩ : Fin n) ≠ u := fun heq => hne (congrArg Fin.val heq)
+      simp [unitVec, hfin_ne]
+    · exact ih hk_le
+
+private theorem dotF2Prefix_unitVec_gt {n : Nat} (u : Fin n) (x : Vec n) :
+    ∀ k : Nat, u.val < k → k ≤ n → dotF2Prefix (unitVec u) x k = x u := by
+  intro k
+  induction k with
+  | zero => intro hlt _; exact absurd hlt (Nat.not_lt_zero _)
+  | succ k ih =>
+    intro hlt hle
+    have hk_lt_n : k < n := Nat.lt_of_succ_le hle
+    unfold dotF2Prefix
+    simp only [hk_lt_n, ↓reduceDIte]
+    by_cases heq : k = u.val
+    · have hfin : (⟨k, hk_lt_n⟩ : Fin n) = u := Fin.ext heq
+      rw [dotF2Prefix_unitVec_le u x k (Nat.le_of_eq heq), hfin]
+      simp [unitVec]
+    · have hgt : u.val < k := Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hlt) (Ne.symm heq)
+      have hfin_ne : (⟨k, hk_lt_n⟩ : Fin n) ≠ u := fun h => heq (congrArg Fin.val h)
+      rw [ih hgt (Nat.le_of_lt hk_lt_n)]
+      simp [unitVec, hfin_ne]
+
+/-- Inner product with standard basis vector `e_u` extracts coordinate `x u`. -/
+theorem dotF2_unitVec {n : Nat} (u : Fin n) (x : Vec n) :
+    dotF2 (unitVec u) x = x u :=
+  dotF2Prefix_unitVec_gt u x n u.isLt (Nat.le_refl n)
+
+/-- A single `F₂`-linear constraint row `⟨coeffs, x⟩ = rhs`. -/
+structure XorRow (n : Nat) where
+  coeffs : Vec n
+  rhs    : Bool
+
+/-- Satisfaction of a single `F₂`-linear row under assignment `x`. -/
+def SatisfiesXorRow {n : Nat} (r : XorRow n) (x : Vec n) : Prop :=
+  dotF2 r.coeffs x = r.rhs
+
+/-- Satisfaction of every row in a linear system `rows : List (XorRow n)`. -/
+def SatisfiesXorSystem {n : Nat} (rows : List (XorRow n)) (x : Vec n) : Prop :=
+  ∀ r, r ∈ rows → SatisfiesXorRow r x
+
+/-- XOR linear combination of the rows selected by boolean mask `mask`. -/
+def combineXorRows {n : Nat} : List (XorRow n) → List Bool → XorRow n
+  | [], _ => ⟨vecZero n, false⟩
+  | _, [] => ⟨vecZero n, false⟩
+  | r :: rs, b :: bs =>
+    let acc := combineXorRows rs bs
+    if b then ⟨vecXor r.coeffs acc.coeffs, xor r.rhs acc.rhs⟩ else acc
+
+/-- Any assignment satisfying a system also satisfies every masked XOR combination. -/
+theorem combineXorRows_sound {n : Nat} :
+    ∀ (rows : List (XorRow n)) (mask : List Bool) (x : Vec n),
+      SatisfiesXorSystem rows x →
+      SatisfiesXorRow (combineXorRows rows mask) x
+  | [], _, x, _ => dotF2_zero_left x
+  | _ :: _, [], x, _ => dotF2_zero_left x
+  | r :: rs, b :: bs, x, hsat => by
+    have htail : SatisfiesXorSystem rs x :=
+      fun r' hr' => hsat r' (List.mem_cons_of_mem r hr')
+    have ih := combineXorRows_sound rs bs x htail
+    unfold SatisfiesXorRow at ih ⊢
+    cases b
+    · simpa [combineXorRows] using ih
+    · have hr : dotF2 r.coeffs x = r.rhs := hsat r List.mem_cons_self
+      change dotF2 (vecXor r.coeffs (combineXorRows rs bs).coeffs) x =
+             xor r.rhs (combineXorRows rs bs).rhs
+      rw [dotF2_xor_left, hr, ih]
+
+/-- Explicit `F₂` refutation certificate for a linear constraint system `rows`:
+    a boolean selector mask of matching length whose XOR combination cancels
+    every variable coefficient to `false`/`0` (`vecZero n`) while summing RHS
+    parities to `true`/`1`, deriving `0 = 1`. -/
+structure XorRefutationCert {n : Nat} (rows : List (XorRow n)) where
+  mask        : List Bool
+  len_eq      : mask.length = rows.length
+  coeffs_zero : (combineXorRows rows mask).coeffs = vecZero n
+  rhs_one     : (combineXorRows rows mask).rhs = true
+
+/-- Soundness of `F₂` refutation certificates: the existence of a valid
+    `XorRefutationCert` proves no assignment satisfies all constraints simultaneously. -/
+theorem xorRefutation_implies_unsat {n : Nat} {rows : List (XorRow n)}
+    (cert : XorRefutationCert rows) :
+    ¬ ∃ x : Vec n, SatisfiesXorSystem rows x := by
+  rintro ⟨x, hsat⟩
+  have hcomb := combineXorRows_sound rows cert.mask x hsat
+  unfold SatisfiesXorRow at hcomb
+  rw [cert.coeffs_zero, cert.rhs_one, dotF2_zero_left] at hcomb
+  cases hcomb
+
+/-- Computable check that `v i = false` for all `i.val < k`. -/
+def vecIsZeroPrefix {n : Nat} (v : Vec n) : Nat → Bool
+  | 0 => true
+  | k + 1 =>
+    if h : k < n then and (not (v ⟨k, h⟩)) (vecIsZeroPrefix v k)
+    else vecIsZeroPrefix v k
+
+/-- Computable zero-vector test on `Vec n`. -/
+def vecIsZeroBool {n : Nat} (v : Vec n) : Bool := vecIsZeroPrefix v n
+
+theorem vecIsZeroPrefix_eq_true_iff {n : Nat} (v : Vec n) :
+    ∀ k : Nat, vecIsZeroPrefix v k = true ↔ ∀ i : Fin n, i.val < k → v i = false := by
+  intro k
+  induction k with
+  | zero =>
+    constructor
+    · intro _ i hi; exact absurd hi (Nat.not_lt_zero _)
+    · intro _; rfl
+  | succ k ih =>
+    unfold vecIsZeroPrefix
+    by_cases hk : k < n
+    · simp only [hk, ↓reduceDIte]
+      constructor
+      · intro hand i hi
+        cases hnot : v ⟨k, hk⟩ <;> simp only [hnot, Bool.not_true, Bool.not_false,
+          Bool.false_and, Bool.true_and] at hand
+        · by_cases heq : i.val = k
+          · have hfin : i = ⟨k, hk⟩ := Fin.ext heq
+            rw [hfin, hnot]
+          · exact ih.mp hand i (Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hi) heq)
+        · cases hand
+      · intro hall
+        have hk_false : v ⟨k, hk⟩ = false := hall ⟨k, hk⟩ (Nat.lt_succ_self k)
+        have hrest : vecIsZeroPrefix v k = true :=
+          ih.mpr (fun i hi => hall i (Nat.lt_succ_of_lt hi))
+        simp [hk_false, hrest]
+    · simp only [hk, ↓reduceDIte]
+      constructor
+      · intro hp i hi
+        exact ih.mp hp i (Nat.lt_of_lt_of_le i.isLt (Nat.le_of_not_lt hk))
+      · intro hall
+        exact ih.mpr (fun i hi => hall i (Nat.lt_succ_of_lt hi))
+
+/-- `vecIsZeroBool v = true` iff `v = vecZero n`. -/
+theorem vecIsZeroBool_eq_true_iff {n : Nat} (v : Vec n) :
+    vecIsZeroBool v = true ↔ v = vecZero n := by
+  unfold vecIsZeroBool
+  rw [vecIsZeroPrefix_eq_true_iff]
+  constructor
+  · intro hall; funext i; exact hall i i.isLt
+  · intro h i _; rw [h]; rfl
+
+/-- Polynomial-time (`O(m·n)`) executable checker for candidate `F₂` refutation masks. -/
+def checkXorRefutation {n : Nat} (rows : List (XorRow n)) (mask : List Bool) : Bool :=
+  and (and (decide (mask.length = rows.length))
+           (vecIsZeroBool (combineXorRows rows mask).coeffs))
+      (combineXorRows rows mask).rhs
+
+/-- Any mask accepted by `checkXorRefutation` yields a verified `XorRefutationCert`. -/
+def checkXorRefutation_sound {n : Nat} (rows : List (XorRow n)) (mask : List Bool)
+    (hok : checkXorRefutation rows mask = true) :
+    XorRefutationCert rows := by
+  unfold checkXorRefutation at hok
+  have h1 := Bool.and_eq_true _ _ |>.mp hok
+  have h2 := Bool.and_eq_true _ _ |>.mp h1.1
+  exact ⟨mask,
+         of_decide_eq_true h2.1,
+         (vecIsZeroBool_eq_true_iff _).mp h2.2,
+         h1.2⟩
+
+/-- Linear `F₂` row encoding the edge constraint `x_u ⊕ x_v = c`.
+    Self-loops (`u = v`) automatically cancel to `vecZero n`. -/
+def xorEdgeRow {n : Nat} (u v : Fin n) (c : Bool) : XorRow n where
+  coeffs := vecXor (unitVec u) (unitVec v)
+  rhs    := c
+
+/-- Satisfaction of `xorEdgeRow u v c` is equivalent to `xor (x u) (x v) = c`. -/
+theorem satisfiesXorRow_xorEdgeRow {n : Nat} (u v : Fin n) (c : Bool) (x : Vec n) :
+    SatisfiesXorRow (xorEdgeRow u v c) x ↔ xor (x u) (x v) = c := by
+  unfold SatisfiesXorRow xorEdgeRow
+  dsimp only
+  rw [dotF2_xor_left, dotF2_unitVec, dotF2_unitVec]
+
+/-- `EdgeSheaf` encoding a scalar XOR cycle `x_i ⊕ x_{(i+1) mod n} = c_i`. -/
+def xorCycleSheaf {n : Nat} (hn : 0 < n) (c : Vec n) : EdgeSheaf n n where
+  src     := fun i => i
+  dst     := fun i => nextFin hn i
+  cocycle := c
+
+/-- First `k` linear `F₂` rows extracted from an `EdgeSheaf`. -/
+def edgeSheafRowsAux {n m : Nat} (S : EdgeSheaf n m) : Nat → List (XorRow n)
+  | 0 => []
+  | k + 1 =>
+    if h : k < m then
+      xorEdgeRow (S.src ⟨k, h⟩) (S.dst ⟨k, h⟩) (S.cocycle ⟨k, h⟩) :: edgeSheafRowsAux S k
+    else edgeSheafRowsAux S k
+
+/-- Complete list of `F₂`-linear constraint rows for an `EdgeSheaf`. -/
+def edgeSheafRows {n m : Nat} (S : EdgeSheaf n m) : List (XorRow n) :=
+  edgeSheafRowsAux S m
+
+/-- List of `F₂`-linear constraint rows for a scalar XOR cycle. -/
+def xorCycleRows {n : Nat} (hn : 0 < n) (c : Vec n) : List (XorRow n) :=
+  edgeSheafRows (xorCycleSheaf hn c)
+
+private theorem edgeSheafRowsAux_length {n m : Nat} (S : EdgeSheaf n m) :
+    ∀ k : Nat, k ≤ m → (edgeSheafRowsAux S k).length = k := by
+  intro k
+  induction k with
+  | zero => intro _; rfl
+  | succ k ih =>
+    intro hle
+    have hk : k < m := Nat.lt_of_succ_le hle
+    unfold edgeSheafRowsAux
+    simp only [hk, ↓reduceDIte, List.length_cons]
+    rw [ih (Nat.le_of_lt hk)]
+
+theorem edgeSheafRows_length {n m : Nat} (S : EdgeSheaf n m) :
+    (edgeSheafRows S).length = m :=
+  edgeSheafRowsAux_length S m (Nat.le_refl m)
+
+private theorem mem_edgeSheafRowsAux_iff {n m : Nat} (S : EdgeSheaf n m) (r : XorRow n) :
+    ∀ k : Nat, r ∈ edgeSheafRowsAux S k ↔
+      ∃ (e : Fin m), e.val < k ∧
+        r = xorEdgeRow (S.src e) (S.dst e) (S.cocycle e) := by
+  intro k
+  induction k with
+  | zero =>
+    constructor
+    · intro h; cases h
+    · rintro ⟨_, hlt, _⟩; exact absurd hlt (Nat.not_lt_zero _)
+  | succ k ih =>
+    unfold edgeSheafRowsAux
+    by_cases hk : k < m
+    · simp only [hk, ↓reduceDIte, List.mem_cons]
+      constructor
+      · rintro (heq | hmem)
+        · exact ⟨⟨k, hk⟩, Nat.lt_succ_self k, heq⟩
+        · rcases ih.mp hmem with ⟨e, hlt, heq⟩
+          exact ⟨e, Nat.lt_succ_of_lt hlt, heq⟩
+      · rintro ⟨e, hlt, heq⟩
+        by_cases he : e.val = k
+        · left
+          have hfin : e = ⟨k, hk⟩ := Fin.ext he
+          rw [hfin] at heq
+          exact heq
+        · right
+          exact ih.mpr ⟨e, Nat.lt_of_le_of_ne (Nat.le_of_lt_succ hlt) he, heq⟩
+    · simp only [hk, ↓reduceDIte]
+      constructor
+      · intro hmem
+        rcases ih.mp hmem with ⟨e, hlt, heq⟩
+        exact ⟨e, Nat.lt_succ_of_lt hlt, heq⟩
+      · rintro ⟨e, _, heq⟩
+        exact ih.mpr ⟨e, Nat.lt_of_lt_of_le e.isLt (Nat.le_of_not_lt hk), heq⟩
+
+/-- Global sections of an `EdgeSheaf` correspond exactly to solutions of `edgeSheafRows`. -/
+theorem satisfiesXorSystem_edgeSheafRows_iff {n m : Nat} (S : EdgeSheaf n m) (x : Vec n) :
+    SatisfiesXorSystem (edgeSheafRows S) x ↔ EdgeGlobalSection S x := by
+  constructor
+  · intro hsat e
+    have hmem : xorEdgeRow (S.src e) (S.dst e) (S.cocycle e) ∈ edgeSheafRows S :=
+      (mem_edgeSheafRowsAux_iff S _ m).mpr ⟨e, e.isLt, rfl⟩
+    exact (satisfiesXorRow_xorEdgeRow _ _ _ x).mp (hsat _ hmem)
+  · intro hglob r hr
+    rcases (mem_edgeSheafRowsAux_iff S r m).mp hr with ⟨e, _, heq⟩
+    rw [heq]
+    exact (satisfiesXorRow_xorEdgeRow _ _ _ x).mpr (hglob e)
+
+/-- Solutions of `xorCycleRows hn c` coincide identically with `SatisfiesXorCycle hn c`. -/
+theorem satisfiesXorSystem_xorCycleRows_iff {n : Nat} (hn : 0 < n) (c x : Vec n) :
+    SatisfiesXorSystem (xorCycleRows hn c) x ↔ SatisfiesXorCycle hn c x :=
+  satisfiesXorSystem_edgeSheafRows_iff (xorCycleSheaf hn c) x
+
+/-- Explicit polynomial-size `F₂` refutation witness `[true, true, true]` proving
+    `frustratedTriangle` (`x₀ ⊕ x₁ = 1`, `x₁ ⊕ x₂ = 1`, `x₂ ⊕ x₀ = 1`) is UNSAT. -/
+def frustratedTriangle_has_xorRefutation :
+    XorRefutationCert (edgeSheafRows frustratedTriangle) where
+  mask        := [true, true, true]
+  len_eq      := rfl
+  coeffs_zero := by
+    funext ⟨v, hv⟩
+    match v with
+    | 0 => rfl
+    | 1 => rfl
+    | 2 => rfl
+    | n + 3 => omega
+  rhs_one     := rfl
+
+/-- Direct soundness corollary: `frustratedTriangle` admits no global section,
+    certified solely by its `F₂` refutation mask `[true, true, true]`. -/
+theorem frustratedTriangle_unsat_via_cert :
+    ¬ ∃ g : Vec 3, EdgeGlobalSection frustratedTriangle g := by
+  intro ⟨g, hg⟩
+  exact xorRefutation_implies_unsat frustratedTriangle_has_xorRefutation
+    ⟨g, (satisfiesXorSystem_edgeSheafRows_iff frustratedTriangle g).mpr hg⟩
+
+/-- Summing the first `k` rows of an XOR cycle with mask `List.replicate k true`
+    telescopes coefficients to `e₀ ⊕ e_{k mod n}` and RHS to `prefixXor c k`. -/
+private theorem combineXorRows_xorCycleAux_allTrue {n : Nat} (hn : 0 < n) (c : Vec n) :
+    ∀ k : Nat, k ≤ n →
+      (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) k) (List.replicate k true)).coeffs =
+        vecXor (unitVec ⟨0, hn⟩) (unitVec ⟨k % n, Nat.mod_lt k hn⟩) ∧
+      (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) k) (List.replicate k true)).rhs =
+        prefixXor c k := by
+  intro k
+  induction k with
+  | zero =>
+    intro _
+    constructor
+    · change vecZero n = vecXor (unitVec ⟨0, hn⟩) (unitVec ⟨0 % n, Nat.mod_lt 0 hn⟩)
+      have h0 : (⟨0 % n, Nat.mod_lt 0 hn⟩ : Fin n) = ⟨0, hn⟩ := Fin.ext (Nat.zero_mod n)
+      rw [h0, vecXor_self]
+    · rfl
+  | succ k ih =>
+    intro hle
+    have hk : k < n := Nat.lt_of_succ_le hle
+    rcases ih (Nat.le_of_lt hk) with ⟨ihc, ihr⟩
+    have hmod_k : (⟨k % n, Nat.mod_lt k hn⟩ : Fin n) = ⟨k, hk⟩ := Fin.ext (Nat.mod_eq_of_lt hk)
+    rw [hmod_k] at ihc
+    unfold edgeSheafRowsAux
+    simp only [hk, ↓reduceDIte, List.replicate_succ]
+    change vecXor (vecXor (unitVec ⟨k, hk⟩) (unitVec (nextFin hn ⟨k, hk⟩)))
+                  (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) k)
+                                  (List.replicate k true)).coeffs =
+             vecXor (unitVec ⟨0, hn⟩) (unitVec ⟨(k + 1) % n, Nat.mod_lt (k + 1) hn⟩) ∧
+           xor (c ⟨k, hk⟩)
+               (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) k)
+                               (List.replicate k true)).rhs =
+             prefixXor c (k + 1)
+    constructor
+    · rw [ihc]
+      funext i
+      exact bool_xor_edge_chain (unitVec ⟨k, hk⟩ i) (unitVec (nextFin hn ⟨k, hk⟩) i)
+        (unitVec ⟨0, hn⟩ i)
+    · rw [ihr, prefixXor_succ_lt c hk, Bool.xor_comm]
+
+/-- Every inconsistent XOR cycle (`cycleHolonomy c = true`) admits an explicit
+    all-ones polynomial-size `F₂` refutation certificate. -/
+def xorCycle_holonomy_true_has_xorRefutation {n : Nat} (hn : 0 < n) (c : Vec n)
+    (hhol : cycleHolonomy c = true) :
+    XorRefutationCert (xorCycleRows hn c) := by
+  have hcomb := combineXorRows_xorCycleAux_allTrue hn c n (Nat.le_refl n)
+  have hwrap : (⟨n % n, Nat.mod_lt n hn⟩ : Fin n) = ⟨0, hn⟩ := Fin.ext (Nat.mod_self n)
+  refine ⟨List.replicate n true, ?_, ?_, ?_⟩
+  · unfold xorCycleRows
+    rw [List.length_replicate, edgeSheafRows_length]
+  · change (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) n)
+                           (List.replicate n true)).coeffs = vecZero n
+    rw [hcomb.1, hwrap, vecXor_self]
+  · change (combineXorRows (edgeSheafRowsAux (xorCycleSheaf hn c) n)
+                           (List.replicate n true)).rhs = true
+    rw [hcomb.2]
+    exact hhol
+
+/-- Exact SAT-or-UNSAT duality for linear XOR cycles (`MC = 0`):
+    every scalar XOR cycle either has a global satisfying assignment `x : Vec n`
+    or admits an explicit `O(n)`-bit `F₂` refutation certificate (`0 = 1`). -/
+theorem xorCycle_sat_or_xorRefutation {n : Nat} (hn : 0 < n) (c : Vec n) :
+    (∃ x : Vec n, SatisfiesXorCycle hn c x) ∨
+      Nonempty (XorRefutationCert (xorCycleRows hn c)) := by
+  cases hhol : cycleHolonomy c
+  · left
+    exact (xorCycle_solvable_iff_zero_holonomy hn c).mpr hhol
+  · right
+    exact ⟨xorCycle_holonomy_true_has_xorRefutation hn c hhol⟩
+
+/-- Soundness and completeness of `F₂` refutation certificates on linear XOR cycles. -/
+theorem xorCycle_exact_duality {n : Nat} (hn : 0 < n) (c : Vec n) :
+    Nonempty (XorRefutationCert (xorCycleRows hn c)) ↔
+      ¬ ∃ x : Vec n, SatisfiesXorCycle hn c x := by
+  constructor
+  · rintro ⟨cert⟩ ⟨x, hsat⟩
+    exact xorRefutation_implies_unsat cert
+      ⟨x, (satisfiesXorSystem_xorCycleRows_iff hn c x).mpr hsat⟩
+  · intro hunsat
+    rcases xorCycle_sat_or_xorRefutation hn c with hsat | hcert
+    · exact absurd hsat hunsat
+    · exact hcert
+
+/-- **Dual SAT/UNSAT Refutation Certificate Phase Separation**:
+    Connects the two fundamental obstruction regimes:
+      (1) **Linear `MC = 0` (Exact Certifiable Dual Regime):** `F₂`-affine
+          systems (`xor2`) and scalar XOR cycles admit complete SAT/UNSAT duality:
+          every cycle is either globally solvable (`H¹ = 0`, exemplified by
+          `consistentTriangle`) or admits an explicit, `O(m·n)`-checkable `F₂`
+          refutation certificate deriving `0 = 1` (sound for all linear systems via
+          `xorRefutation_implies_unsat`, exemplified by `frustratedTriangle` with
+          explicit mask `[true, true, true]`).
+      (2) **Nonlinear `MC ≥ 1` (Sheaf / Borromean Obstruction Regime):**
+          `Bool.and` breaks `F₂`-affine closure (`and2` and every patch of
+          `borromeanAndSheaf`); `borromeanAndSheaf` is locally satisfiable,
+          pairwise satisfiable, and leaves every single site free, yet admits
+          no global section — placing it strictly outside linear `F₂` cycle
+          cancellation. -/
+theorem dual_sat_unsat_phase_separation :
+    -- (1) Linear MC = 0 exact SAT / F₂-refutation duality
+    (IsF2Affine xor2 ∧
+      (∀ (n : Nat) (hn : 0 < n) (c : Vec n),
+        ((∃ x : Vec n, SatisfiesXorCycle hn c x) ∨
+          Nonempty (XorRefutationCert (xorCycleRows hn c))) ∧
+        (Nonempty (XorRefutationCert (xorCycleRows hn c)) ↔
+          ¬ ∃ x : Vec n, SatisfiesXorCycle hn c x)) ∧
+      (∀ (n : Nat) (rows : List (XorRow n)),
+        XorRefutationCert rows → ¬ ∃ x : Vec n, SatisfiesXorSystem rows x) ∧
+      (∃ g : Vec 3, EdgeGlobalSection consistentTriangle g) ∧
+      Nonempty (XorRefutationCert (edgeSheafRows frustratedTriangle)) ∧
+      checkXorRefutation (edgeSheafRows frustratedTriangle) [true, true, true] = true) ∧
+    -- (2) Nonlinear MC ≥ 1 / borromeanAndSheaf obstruction regime
+    (¬ IsF2Affine and2 ∧
+      (∀ p : Fin 3, ¬ IsF2Affine (fun v : Vec 3 => fun _ : Fin 1 => borromeanPatch p v)) ∧
+      LocallySat borromeanAndSheaf ∧
+      PairwiseSat borromeanAndSheaf ∧
+      (∀ i : Fin 3,
+        (∃ p g, LocalPatch borromeanAndSheaf p g ∧ g i = true) ∧
+        (∃ p g, LocalPatch borromeanAndSheaf p g ∧ g i = false)) ∧
+      ¬ ∃ g : Vec 3, GlobalSection borromeanAndSheaf g) :=
+  ⟨⟨xor2_isF2Affine,
+    fun _ hn c => ⟨xorCycle_sat_or_xorRefutation hn c, xorCycle_exact_duality hn c⟩,
+    fun _ _ cert => xorRefutation_implies_unsat cert,
+    consistentTriangle_has_global_section,
+    ⟨frustratedTriangle_has_xorRefutation⟩,
+    rfl⟩,
+   ⟨and2_not_f2Affine,
+    borromeanPatch_not_f2Affine,
+    borromeanAndSheaf_locally_sat,
+    borromeanAndSheaf_pairwise_sat,
+    borromeanAndSheaf_every_site_free,
+    borromeanAndSheaf_no_global_section⟩⟩
+
 end Info.CompressionPhaseTransition
