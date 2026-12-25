@@ -449,12 +449,407 @@ static int test_sroute_vm_and_lift_oracle(void) {
     return 0;
 }
 
+/* ---- O6: Deterministic Unfolding-Inversion Acceptance Test ---- */
+
+static uint32_t floor_log2_u32(uint32_t x) {
+    uint32_t r = 0U;
+    while (x > 1U) {
+        x >>= 1U;
+        r++;
+    }
+    return r;
+}
+
+/* Exact 2D Z-buffer renderer: 4x4 viewport (16 pixels), objects sorted by depth.
+ * Smaller depth wins; visible pixel stores (color_bit + 1) in 2 bits per pixel. */
+static uint64_t render_zbuf_sig(uint32_t scene_mask, uint32_t n_objs, const uint8_t *obj_px,
+                                const uint8_t *obj_z) {
+    uint8_t best_z[16];
+    uint8_t color[16];
+    for (uint32_t p = 0U; p < 16U; p++) {
+        best_z[p] = 255U;
+        color[p] = 0U;
+    }
+    for (uint32_t i = 0U; i < n_objs; i++) {
+        uint8_t p = obj_px[i];
+        uint8_t z = obj_z[i];
+        if (z < best_z[p]) {
+            best_z[p] = z;
+            uint32_t bit = (scene_mask >> i) & 1U;
+            color[p] = (uint8_t)(bit + 1U);
+        }
+    }
+    uint64_t sig = 0ULL;
+    for (uint32_t p = 0U; p < 16U; p++) {
+        sig |= ((uint64_t)color[p] << (p * 2U));
+    }
+    return sig;
+}
+
+typedef struct {
+    uint32_t distinct_imgs;
+    uint32_t max_fiber;
+    uint32_t ambig_bits;
+} zbuf_stats_t;
+
+static zbuf_stats_t measure_zbuf_ambiguity(uint32_t n_objs, uint32_t n_visible) {
+    static uint64_t sig_table[256];
+    static uint32_t fib_count[256];
+    uint8_t obj_px[8];
+    uint8_t obj_z[8];
+    for (uint32_t i = 0U; i < n_objs; i++) {
+        if (i < n_visible) {
+            obj_px[i] = (uint8_t)i;
+            obj_z[i] = 1U;
+        } else {
+            /* Occluded behind pixel 0 at strictly deeper Z. */
+            obj_px[i] = 0U;
+            obj_z[i] = (uint8_t)(i - n_visible + 2U);
+        }
+    }
+    uint32_t total = 1U << n_objs;
+    uint32_t n_dist = 0U;
+    uint32_t max_fib = 0U;
+    for (uint32_t s = 0U; s < total; s++) {
+        uint64_t sig = render_zbuf_sig(s, n_objs, obj_px, obj_z);
+        uint32_t found = n_dist;
+        for (uint32_t k = 0U; k < n_dist; k++) {
+            if (sig_table[k] == sig) {
+                found = k;
+                break;
+            }
+        }
+        if (found == n_dist) {
+            sig_table[n_dist] = sig;
+            fib_count[n_dist] = 1U;
+            n_dist++;
+        } else {
+            fib_count[found]++;
+        }
+        if (fib_count[found] > max_fib) {
+            max_fib = fib_count[found];
+        }
+    }
+    zbuf_stats_t st = {n_dist, max_fib, floor_log2_u32(max_fib)};
+    return st;
+}
+
+static uint32_t int_dist_abs(int32_t a, int32_t b) {
+    int64_t diff = (int64_t)a - (int64_t)b;
+    return (uint32_t)(diff < 0 ? -diff : diff);
+}
+
+/* Minimal deterministic DPLL-style CNF solver with unit propagation.
+ * Literals: positive (v + 1) means x[v] == true; negative -(v + 1) means x[v] == false. */
+#define O6_MAX_VARS    32U
+#define O6_MAX_CLAUSES 128U
+#define O6_MAX_LITS    6U
+
+typedef struct {
+    int8_t lits[O6_MAX_LITS];
+    uint8_t len;
+} o6_clause_t;
+
+typedef struct {
+    uint32_t n_vars;
+    uint32_t n_clauses;
+    o6_clause_t clauses[O6_MAX_CLAUSES];
+} o6_cnf_t;
+
+typedef struct {
+    uint64_t decisions;
+    uint64_t backtracks;
+    uint32_t solutions;
+    bool enumerate_all;
+    uint32_t max_solutions;
+} o6_solver_stats_t;
+
+static bool o6_unit_propagate(const o6_cnf_t *cnf, int8_t *assign, uint32_t *trail,
+                              uint32_t *trail_len) {
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (uint32_t ci = 0U; ci < cnf->n_clauses; ci++) {
+            const o6_clause_t *cl = &cnf->clauses[ci];
+            bool sat = false;
+            uint32_t unassigned = 0U;
+            int8_t last_lit = 0;
+            for (uint32_t li = 0U; li < cl->len; li++) {
+                int8_t lit = cl->lits[li];
+                uint32_t v = (uint32_t)(lit < 0 ? -lit : lit) - 1U;
+                int8_t want = (lit > 0) ? 1 : 0;
+                if (assign[v] == want) {
+                    sat = true;
+                    break;
+                }
+                if (assign[v] == -1) {
+                    unassigned++;
+                    last_lit = lit;
+                }
+            }
+            if (sat) {
+                continue;
+            }
+            if (unassigned == 0U) {
+                return false;
+            }
+            if (unassigned == 1U) {
+                uint32_t v = (uint32_t)(last_lit < 0 ? -last_lit : last_lit) - 1U;
+                assign[v] = (last_lit > 0) ? 1 : 0;
+                trail[*trail_len] = v;
+                (*trail_len)++;
+                changed = true;
+            }
+        }
+    }
+    return true;
+}
+
+static bool o6_dpll_rec(const o6_cnf_t *cnf, int8_t *assign, uint32_t *trail, uint32_t *trail_len,
+                        o6_solver_stats_t *st) {
+    uint32_t save = *trail_len;
+    if (!o6_unit_propagate(cnf, assign, trail, trail_len)) {
+        while (*trail_len > save) {
+            (*trail_len)--;
+            assign[trail[*trail_len]] = -1;
+        }
+        st->backtracks++;
+        return false;
+    }
+
+    uint32_t pick = cnf->n_vars;
+    for (uint32_t v = 0U; v < cnf->n_vars; v++) {
+        if (assign[v] == -1) {
+            pick = v;
+            break;
+        }
+    }
+    if (pick == cnf->n_vars) {
+        st->solutions++;
+        bool stop = (!st->enumerate_all) || (st->solutions >= st->max_solutions);
+        if (!stop) {
+            while (*trail_len > save) {
+                (*trail_len)--;
+                assign[trail[*trail_len]] = -1;
+            }
+        }
+        return stop;
+    }
+
+    st->decisions++;
+    for (int8_t val = 0; val <= 1; val++) {
+        uint32_t branch_save = *trail_len;
+        assign[pick] = val;
+        trail[*trail_len] = pick;
+        (*trail_len)++;
+        if (o6_dpll_rec(cnf, assign, trail, trail_len, st)) {
+            return true;
+        }
+        while (*trail_len > branch_save) {
+            (*trail_len)--;
+            assign[trail[*trail_len]] = -1;
+        }
+    }
+
+    while (*trail_len > save) {
+        (*trail_len)--;
+        assign[trail[*trail_len]] = -1;
+    }
+    return false;
+}
+
+static void o6_solve_cnf(const o6_cnf_t *cnf, bool enumerate_all, uint32_t max_solutions,
+                         o6_solver_stats_t *st) {
+    int8_t assign[O6_MAX_VARS];
+    uint32_t trail[O6_MAX_VARS];
+    uint32_t trail_len = 0U;
+    for (uint32_t v = 0U; v < cnf->n_vars; v++) {
+        assign[v] = -1;
+    }
+    st->decisions = 0ULL;
+    st->backtracks = 0ULL;
+    st->solutions = 0U;
+    st->enumerate_all = enumerate_all;
+    st->max_solutions = max_solutions;
+    (void)o6_dpll_rec(cnf, assign, trail, &trail_len, st);
+}
+
+static void o6_add_clause1(o6_cnf_t *cnf, int8_t a) {
+    o6_clause_t *cl = &cnf->clauses[cnf->n_clauses++];
+    cl->lits[0] = a;
+    cl->len = 1U;
+}
+
+static void o6_add_clause2(o6_cnf_t *cnf, int8_t a, int8_t b) {
+    o6_clause_t *cl = &cnf->clauses[cnf->n_clauses++];
+    cl->lits[0] = a;
+    cl->lits[1] = b;
+    cl->len = 2U;
+}
+
+/* Acyclic stratified negation chain (anchored at x[0] = 0):
+ * x[i+1] = !x[i] encoded as (x[i] v x[i+1]) & (!x[i] v !x[i+1]). */
+static void o6_build_stratified(o6_cnf_t *cnf, uint32_t n_vars, bool anchor) {
+    cnf->n_vars = n_vars;
+    cnf->n_clauses = 0U;
+    if (anchor) {
+        o6_add_clause1(cnf, -1);
+    }
+    for (uint32_t i = 0U; i + 1U < n_vars; i++) {
+        int8_t a = (int8_t)(i + 1U);
+        int8_t b = (int8_t)(i + 2U);
+        o6_add_clause2(cnf, a, b);
+        o6_add_clause2(cnf, (int8_t)(-a), (int8_t)(-b));
+    }
+}
+
+/* Cyclic negation ring: stratified chain + closing back-edge x[0] = !x[n-1]. */
+static void o6_build_neg_cycle(o6_cnf_t *cnf, uint32_t n_vars) {
+    o6_build_stratified(cnf, n_vars, false);
+    int8_t a = (int8_t)n_vars;
+    int8_t b = 1;
+    o6_add_clause2(cnf, a, b);
+    o6_add_clause2(cnf, (int8_t)(-a), (int8_t)(-b));
+}
+
+/* Cyclic mutual-exclusion cross-referenced clauses: PHP(holes+1, holes).
+ * Every pigeon must occupy at least one hole; every hole cross-references all
+ * pairs of pigeons (unstratified cyclic coupling). */
+static void o6_build_cyclic_php(o6_cnf_t *cnf, uint32_t holes) {
+    uint32_t pigeons = holes + 1U;
+    cnf->n_vars = pigeons * holes;
+    cnf->n_clauses = 0U;
+    for (uint32_t p = 0U; p < pigeons; p++) {
+        o6_clause_t *cl = &cnf->clauses[cnf->n_clauses++];
+        cl->len = (uint8_t)holes;
+        for (uint32_t h = 0U; h < holes; h++) {
+            cl->lits[h] = (int8_t)(p * holes + h + 1U);
+        }
+    }
+    for (uint32_t h = 0U; h < holes; h++) {
+        for (uint32_t p1 = 0U; p1 < pigeons; p1++) {
+            for (uint32_t p2 = p1 + 1U; p2 < pigeons; p2++) {
+                int8_t a = (int8_t)-(int32_t)(p1 * holes + h + 1U);
+                int8_t b = (int8_t)-(int32_t)(p2 * holes + h + 1U);
+                o6_add_clause2(cnf, a, b);
+            }
+        }
+    }
+}
+
+static int test_unfolding_inversion_oracle(void) {
+    /* (i) 2D Z-buffer occlusion vs disjoint spatial layout ambiguity bits (K=8 objects) */
+    zbuf_stats_t s_disj = measure_zbuf_ambiguity(8U, 8U);
+    zbuf_stats_t s_occ3 = measure_zbuf_ambiguity(8U, 5U);
+    zbuf_stats_t s_occ6 = measure_zbuf_ambiguity(8U, 2U);
+    zbuf_stats_t s_occ7 = measure_zbuf_ambiguity(8U, 1U);
+    if (check(s_disj.distinct_imgs == 256U && s_disj.max_fiber == 1U && s_disj.ambig_bits == 0U &&
+                  s_occ3.distinct_imgs == 32U && s_occ3.max_fiber == 8U &&
+                  s_occ3.ambig_bits == 3U && s_occ6.distinct_imgs == 4U &&
+                  s_occ6.max_fiber == 64U && s_occ6.ambig_bits == 6U &&
+                  s_occ7.distinct_imgs == 2U && s_occ7.max_fiber == 128U &&
+                  s_occ7.ambig_bits == 7U && s_disj.ambig_bits < s_occ3.ambig_bits &&
+                  s_occ3.ambig_bits < s_occ6.ambig_bits && s_occ6.ambig_bits < s_occ7.ambig_bits,
+              "O6 Z-buffer occlusion strictly increases ambiguity bits vs disjoint layout")) {
+        return 1;
+    }
+
+    /* Rate-distortion drift-brittleness check: zero-slack vs slack=2, margin=5 */
+    static const int32_t k_targets[4] = {0, 5, 10, 15};
+    const uint32_t eps = 2U;
+    for (uint32_t ti = 0U; ti < 4U; ti++) {
+        for (int32_t d = -2; d <= 2; d++) {
+            int32_t obs = k_targets[ti] + d;
+            bool exact_hit = (obs == k_targets[ti]);
+            bool slack_hit = (int_dist_abs(obs, k_targets[ti]) <= eps);
+            if (check(slack_hit && (d == 0 ? exact_hit : !exact_hit),
+                      "O6 zero-slack rejects nonzero drift while slack=2 accepts")) {
+                return 1;
+            }
+            for (uint32_t tj = 0U; tj < 4U; tj++) {
+                if (tj != ti && check(int_dist_abs(obs, k_targets[tj]) > eps,
+                                      "O6 margin=5 preserves unique classification under drift")) {
+                    return 1;
+                }
+            }
+        }
+        if (check(int_dist_abs(k_targets[ti] + 3, k_targets[ti]) > eps,
+                  "O6 slack=2 threshold is sharp at |drift|=3")) {
+            return 1;
+        }
+    }
+    /* Overlapping targets (gap=2 <= 2*eps) confuse slack=2 matcher */
+    if (check(int_dist_abs(2, 0) <= eps && int_dist_abs(2, 2) <= eps,
+              "O6 compressed spacing<=2*eps induces slack confusion")) {
+        return 1;
+    }
+
+    /* (ii) Cyclic cross-referenced clauses vs acyclic stratified clauses backtrack counts */
+    o6_cnf_t cnf;
+    o6_solver_stats_t st_strat;
+    o6_solver_stats_t st_even;
+    o6_solver_stats_t st_odd;
+
+    /* Acyclic stratified anchored chain (n=12): 0 backtracks, 0 decisions, unique solution */
+    o6_build_stratified(&cnf, 12U, true);
+    o6_solve_cnf(&cnf, true, 16U, &st_strat);
+    if (check(st_strat.solutions == 1U && st_strat.decisions == 0ULL && st_strat.backtracks == 0ULL,
+              "O6 acyclic stratified chain resolves with 0 backtracks & unique solution")) {
+        return 1;
+    }
+
+    /* Even cyclic negation ring (n=8): ambiguous (exact 2 distinct solutions) */
+    o6_build_neg_cycle(&cnf, 8U);
+    o6_solve_cnf(&cnf, true, 16U, &st_even);
+    if (check(st_even.solutions == 2U && st_even.decisions > 0ULL,
+              "O6 even negation cycle is ambiguous (2 valid assignments)")) {
+        return 1;
+    }
+
+    /* Odd cyclic negation ring (n=9): unsatisfiable contradiction */
+    o6_build_neg_cycle(&cnf, 9U);
+    o6_solve_cnf(&cnf, true, 16U, &st_odd);
+    if (check(st_odd.solutions == 0U && st_odd.backtracks >= 2ULL,
+              "O6 odd negation cycle is UNSAT with nonzero backtracks")) {
+        return 1;
+    }
+
+    /* Matched-size cyclic PHP(holes+1, holes) vs acyclic stratified DAG (holes=3,4,5) */
+    uint64_t prev_bt = 0ULL;
+    uint64_t php_bt[3] = {0ULL, 0ULL, 0ULL};
+    for (uint32_t idx = 0U; idx < 3U; idx++) {
+        uint32_t holes = idx + 3U;
+        uint32_t n_vars = (holes + 1U) * holes;
+        o6_solver_stats_t s_ac;
+        o6_solver_stats_t s_cy;
+
+        o6_build_stratified(&cnf, n_vars, true);
+        o6_solve_cnf(&cnf, false, 1U, &s_ac);
+        o6_build_cyclic_php(&cnf, holes);
+        o6_solve_cnf(&cnf, false, 1U, &s_cy);
+        php_bt[idx] = s_cy.backtracks;
+        if (check(s_ac.solutions == 1U && s_ac.backtracks == 0ULL && s_cy.solutions == 0U &&
+                      s_cy.backtracks > prev_bt && s_cy.backtracks > s_ac.backtracks,
+                  "O6 cyclic cross-ref backtracks strictly grow vs 0-backtrack stratified")) {
+            return 1;
+        }
+        prev_bt = s_cy.backtracks;
+    }
+
+    printf("  [PASS] O6 unfolding inversion: zbuf bits [0,3,6,7], drift slack=2, "
+           "strat=0 bt vs cyclic PHP bt [%llu,%llu,%llu]\n",
+           (unsigned long long)php_bt[0], (unsigned long long)php_bt[1],
+           (unsigned long long)php_bt[2]);
+    return 0;
+}
+
 int main(void) {
     printf("Running INFO pure-C17 Gate 5 Oracle...\n");
     if (test_inf1_oracle() != 0 || test_inf2_oracle() != 0 || test_superpos_oracle() != 0 ||
-        test_wasm_abi_oracle() != 0 || test_sroute_vm_and_lift_oracle() != 0) {
+        test_wasm_abi_oracle() != 0 || test_sroute_vm_and_lift_oracle() != 0 ||
+        test_unfolding_inversion_oracle() != 0) {
         return 1;
     }
-    printf("INFO_ORACLE_PASS (5/5)\n");
+    printf("INFO_ORACLE_PASS (6/6)\n");
     return 0;
 }
