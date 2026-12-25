@@ -93,8 +93,8 @@ $(BUILD)/info_orth_lifting_ring0.o: src/info_orth_lifting_ring0.c include/info_o
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
 
-$(BUILD)/test_orth_lifting_ring0: tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o include/info_orth_lifting_ring0.h include/info_unitary_ring0.h
-	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o -o $@
+$(BUILD)/test_orth_lifting_ring0: tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o $(BUILD)/libinfo.a include/info_orth_lifting_ring0.h include/info_unitary_ring0.h include/info.h include/info_superpos_ring0.h
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o $(BUILD)/libinfo.a -o $@
 
 $(BUILD)/info_sheaf.o: src/info_sheaf.c include/info_sheaf.h include/info.h include/info_cond_ring0.h $(FLOW_DIR)/sdk/flow_prim.h
 	@mkdir -p $(BUILD)

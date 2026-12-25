@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#include "info.h"
 #include "info_orth_lifting_ring0.h"
+#include "info_superpos_ring0.h"
 #include "info_unitary_ring0.h"
 
 #include <stdint.h>
@@ -358,10 +360,293 @@ static void test_energy_compaction_benchmarks(void) {
     }
 }
 
+static uint64_t zigzag_enc_i64(int64_t v) {
+    uint64_t u = (uint64_t)v;
+    uint64_t mask = (uint64_t)0 - (u >> 63U);
+    return (u << 1U) ^ mask;
+}
+
+static int64_t zigzag_dec_i64(uint64_t z) {
+    uint64_t mask = (uint64_t)0 - (z & UINT64_C(1));
+    return (int64_t)((z >> 1U) ^ mask);
+}
+
+static size_t put_varint(uint8_t *dst, size_t pos, size_t cap, uint64_t v) {
+    while (pos < cap) {
+        uint8_t b = (uint8_t)(v & UINT64_C(0x7F));
+        v >>= 7U;
+        if (v != UINT64_C(0)) {
+            dst[pos++] = (uint8_t)(b | UINT8_C(0x80));
+        } else {
+            dst[pos++] = b;
+            return pos;
+        }
+    }
+    return 0U;
+}
+
+static size_t get_varint(const uint8_t *src, size_t len, size_t pos, uint64_t *out_v) {
+    uint64_t v = UINT64_C(0);
+    uint32_t shift = 0U;
+    while (pos < len && shift < 70U) {
+        uint8_t b = src[pos++];
+        v |= ((uint64_t)(b & UINT8_C(0x7F))) << shift;
+        if ((b & UINT8_C(0x80)) == UINT8_C(0)) {
+            *out_v = v;
+            return pos;
+        }
+        shift += 7U;
+    }
+    return 0U;
+}
+
+static info_codec_ws_t g_e2e_ws;
+static uint8_t g_e2e_raw[16384];
+static uint8_t g_e2e_var[65536];
+static uint8_t g_e2e_cmp[65536];
+static uint8_t g_e2e_dec[65536];
+static uint8_t g_e2e_isp[32768];
+static int16_t g_e2e_isp_dec[8192];
+
+/* End-to-end lossless compression benchmark comparing:
+ *   1. Raw INF1 (info_compress on raw int16_t LE bytes)
+ *   2. ISP1 (info_dualbasis_encode Time/Walsh/Z[i]-V MDL)
+ *   3. OrthLifting + Column-Major ZigZag Varint + INF1 (including full serialized plan bytes)
+ * Verifies 100% bit-exact lossless roundtrip for all three codecs. */
+static void run_e2e_codec_bench(const char *label, const int16_t *samples, uint32_t m, uint32_t n,
+                                uint32_t max_ops, bool require_win) {
+    const size_t total_elems = (size_t)m * (size_t)n;
+    const size_t raw_bytes = total_elems * 2U;
+    CHECK(total_elems <= 8192U && raw_bytes <= sizeof(g_e2e_raw), "e2e buffer bounds");
+
+    for (size_t i = 0U; i < total_elems; ++i) {
+        uint16_t u = (uint16_t)samples[i];
+        g_e2e_raw[i * 2U] = (uint8_t)(u & UINT16_C(0xFF));
+        g_e2e_raw[i * 2U + 1U] = (uint8_t)(u >> 8U);
+    }
+
+    /* 1. Raw INF1 */
+    size_t inf1_bytes =
+        info_compress(&g_e2e_ws, g_e2e_raw, raw_bytes, g_e2e_cmp, sizeof(g_e2e_cmp), 0U);
+    CHECK(inf1_bytes > 0U, "e2e raw INF1 compress");
+    size_t inf1_dec = info_decompress(&g_e2e_ws, g_e2e_cmp, inf1_bytes, g_e2e_dec, raw_bytes);
+    CHECK(inf1_dec == raw_bytes && memcmp(g_e2e_dec, g_e2e_raw, raw_bytes) == 0,
+          "e2e raw INF1 roundtrip exact");
+
+    /* 2. ISP1 Dual-Basis MDL */
+    info_dualbasis_stats_t isp_st;
+    size_t isp1_bytes =
+        info_dualbasis_encode(samples, total_elems, g_e2e_isp, sizeof(g_e2e_isp), &isp_st);
+    CHECK(isp1_bytes > 0U, "e2e ISP1 compress");
+    size_t isp1_dec = info_dualbasis_decode(g_e2e_isp, isp1_bytes, g_e2e_isp_dec, total_elems);
+    CHECK(isp1_dec == total_elems && memcmp(g_e2e_isp_dec, samples, raw_bytes) == 0,
+          "e2e ISP1 roundtrip exact");
+
+    /* 3. OrthLifting + Column-Major ZigZag Varint + INF1 */
+    static int64_t x64[8192];
+    static int64_t work[8192];
+    static int64_t y64[8192];
+    for (size_t i = 0U; i < total_elems; ++i) {
+        x64[i] = (int64_t)samples[i];
+    }
+
+    info_orth_lift_plan_t plan;
+    bool fit_ok = info_orth_lifting_fit_batch_ring0(x64, m, n, max_ops, work, &plan);
+    CHECK(fit_ok, "e2e OrthLifting fit_batch");
+    if (!fit_ok) {
+        return;
+    }
+
+    for (uint32_t r = 0U; r < m; ++r) {
+        memcpy(y64 + (size_t)r * (size_t)n, x64 + (size_t)r * (size_t)n,
+               (size_t)n * sizeof(int64_t));
+        CHECK(info_orth_lifting_fwd_ring0(y64 + (size_t)r * (size_t)n, n, &plan),
+              "e2e OrthLifting fwd");
+    }
+
+    /* Serialize compact lossless payload: [plan header + ops] + [col-major zigzag varints] */
+    size_t pos = 0U;
+    g_e2e_var[pos++] = (uint8_t)n;
+    g_e2e_var[pos++] = (uint8_t)plan.n_ops;
+    for (uint32_t k = 0U; k < plan.n_ops; ++k) {
+        g_e2e_var[pos++] = plan.ops[k].i;
+        g_e2e_var[pos++] = plan.ops[k].j;
+        pos = put_varint(g_e2e_var, pos, sizeof(g_e2e_var),
+                         zigzag_enc_i64((int64_t)plan.ops[k].p_q16));
+        pos = put_varint(g_e2e_var, pos, sizeof(g_e2e_var),
+                         zigzag_enc_i64((int64_t)plan.ops[k].u_q16));
+        CHECK(pos > 0U, "e2e varint plan pack");
+    }
+    const size_t plan_raw_bytes = pos;
+
+    for (uint32_t c = 0U; c < n; ++c) {
+        for (uint32_t r = 0U; r < m; ++r) {
+            uint64_t zz = zigzag_enc_i64(y64[(size_t)r * (size_t)n + (size_t)c]);
+            pos = put_varint(g_e2e_var, pos, sizeof(g_e2e_var), zz);
+            CHECK(pos > 0U, "e2e varint coeff pack");
+        }
+    }
+    const size_t var_total = pos;
+    size_t lift_inf1_bytes =
+        info_compress(&g_e2e_ws, g_e2e_var, var_total, g_e2e_cmp, sizeof(g_e2e_cmp), 0U);
+    CHECK(lift_inf1_bytes > 0U, "e2e Lift+INF1 compress");
+
+    /* Full lossless decode & bit-exact check */
+    size_t lift_dec_bytes =
+        info_decompress(&g_e2e_ws, g_e2e_cmp, lift_inf1_bytes, g_e2e_dec, sizeof(g_e2e_dec));
+    CHECK(lift_dec_bytes == var_total, "e2e Lift+INF1 decompress length");
+
+    size_t dpos = 0U;
+    info_orth_lift_plan_t dplan;
+    info_zero_bytes(&dplan, sizeof(dplan));
+    dplan.n = (uint32_t)g_e2e_dec[dpos++];
+    dplan.n_ops = (uint32_t)g_e2e_dec[dpos++];
+    CHECK(dplan.n == n && dplan.n_ops == plan.n_ops, "e2e decoded plan header");
+    for (uint32_t k = 0U; k < dplan.n_ops; ++k) {
+        dplan.ops[k].i = g_e2e_dec[dpos++];
+        dplan.ops[k].j = g_e2e_dec[dpos++];
+        uint64_t zp = UINT64_C(0), zu = UINT64_C(0);
+        dpos = get_varint(g_e2e_dec, lift_dec_bytes, dpos, &zp);
+        dpos = get_varint(g_e2e_dec, lift_dec_bytes, dpos, &zu);
+        CHECK(dpos > 0U, "e2e varint plan unpack");
+        dplan.ops[k].p_q16 = (int32_t)zigzag_dec_i64(zp);
+        dplan.ops[k].u_q16 = (int32_t)zigzag_dec_i64(zu);
+    }
+
+    static int64_t rec64[8192];
+    for (uint32_t c = 0U; c < n; ++c) {
+        for (uint32_t r = 0U; r < m; ++r) {
+            uint64_t zz = UINT64_C(0);
+            dpos = get_varint(g_e2e_dec, lift_dec_bytes, dpos, &zz);
+            CHECK(dpos > 0U, "e2e varint coeff unpack");
+            rec64[(size_t)r * (size_t)n + (size_t)c] = zigzag_dec_i64(zz);
+        }
+    }
+    CHECK(dpos == lift_dec_bytes, "e2e consumed all bytes");
+
+    bool exact = true;
+    for (uint32_t r = 0U; r < m; ++r) {
+        if (!info_orth_lifting_inv_ring0(rec64 + (size_t)r * (size_t)n, n, &dplan)) {
+            exact = false;
+            break;
+        }
+        for (uint32_t c = 0U; c < n; ++c) {
+            if (rec64[(size_t)r * (size_t)n + (size_t)c] !=
+                (int64_t)samples[(size_t)r * (size_t)n + (size_t)c]) {
+                exact = false;
+                break;
+            }
+        }
+    }
+    CHECK(exact, "e2e Lift+INF1 bit-exact lossless roundtrip");
+
+    uint32_t inf_bp = ratio_bp((test_u128)inf1_bytes, (test_u128)raw_bytes);
+    uint32_t isp_bp = ratio_bp((test_u128)isp1_bytes, (test_u128)raw_bytes);
+    uint32_t lift_bp = ratio_bp((test_u128)lift_inf1_bytes, (test_u128)raw_bytes);
+    printf("  [e2e %s] raw=%zuB  INF1=%zuB (%u.%02u%%)  ISP1=%zuB (%u.%02u%%)  "
+           "Lift+INF1=%zuB (%u.%02u%%, ops=%u, plan_raw=%zuB)  exact=%d\n",
+           label, raw_bytes, inf1_bytes, inf_bp / 100U, inf_bp % 100U, isp1_bytes, isp_bp / 100U,
+           isp_bp % 100U, lift_inf1_bytes, lift_bp / 100U, lift_bp % 100U, plan.n_ops,
+           plan_raw_bytes, exact ? 1 : 0);
+
+    if (require_win) {
+        CHECK(lift_inf1_bytes < inf1_bytes, "Lift+INF1 must beat raw INF1");
+        CHECK(lift_inf1_bytes < isp1_bytes, "Lift+INF1 must beat ISP1");
+    }
+}
+
+static void test_e2e_lossless_compression(void) {
+    uint64_t rng = UINT64_C(0xA5A55A5AF0F00F0F);
+    static int16_t buf[64U * 64U];
+
+    /* E2E A: Rank-2 rotated 64x64 int16_t weight block (8192 B raw, non-Walsh basis). */
+    {
+        int32_t b1[64];
+        int32_t b2[64];
+        for (uint32_t c = 0U; c < 64U; ++c) {
+            int32_t t = (int32_t)c - 32;
+            b1[c] = (t * 3 + (t * t) / 16 - 40);
+            b2[c] = ((c % 7U) < 4U ? 1 : -1) * (35 - (int32_t)c);
+        }
+        for (uint32_t r = 0U; r < 64U; ++r) {
+            int32_t a1 = (int32_t)((lcg_next(&rng) >> 48U) % 161U) - 80;
+            int32_t a2 = (int32_t)((lcg_next(&rng) >> 48U) % 121U) - 60;
+            for (uint32_t c = 0U; c < 64U; ++c) {
+                int32_t noise = (int32_t)((lcg_next(&rng) >> 56U) % 5U) - 2;
+                int32_t v = a1 * b1[c] + a2 * b2[c] + noise;
+                if (v > 32767) {
+                    v = 32767;
+                }
+                if (v < -32768) {
+                    v = -32768;
+                }
+                buf[r * 64U + c] = (int16_t)v;
+            }
+        }
+        run_e2e_codec_bench("rank2_64x64_noisy", buf, 64U, 64U, 128U, true);
+    }
+
+    /* E2E B: Rank-4 rotated 64x64 KV-cache-like block (8192 B raw, dense mixing + noise). */
+    {
+        int32_t basis[4][64];
+        for (uint32_t k = 0U; k < 4U; ++k) {
+            for (uint32_t c = 0U; c < 64U; ++c) {
+                int32_t w = (int32_t)((lcg_next(&rng) >> 48U) % 81U) - 40;
+                basis[k][c] = w;
+            }
+        }
+        for (uint32_t r = 0U; r < 64U; ++r) {
+            int32_t c0 = (int32_t)((lcg_next(&rng) >> 48U) % 161U) - 80;
+            int32_t c1 = (int32_t)((lcg_next(&rng) >> 48U) % 121U) - 60;
+            int32_t c2 = (int32_t)((lcg_next(&rng) >> 48U) % 81U) - 40;
+            int32_t c3 = (int32_t)((lcg_next(&rng) >> 48U) % 61U) - 30;
+            for (uint32_t c = 0U; c < 64U; ++c) {
+                int32_t noise = (int32_t)((lcg_next(&rng) >> 56U) % 3U) - 1;
+                int32_t v = c0 * basis[0][c] + c1 * basis[1][c] + c2 * basis[2][c] +
+                            c3 * basis[3][c] + noise;
+                if (v > 32767) {
+                    v = 32767;
+                }
+                if (v < -32768) {
+                    v = -32768;
+                }
+                buf[r * 64U + c] = (int16_t)v;
+            }
+        }
+        run_e2e_codec_bench("rank4_64x64_kv", buf, 64U, 64U, 192U, true);
+    }
+
+    /* E2E C: Smaller 32x64 rank-2 block (4096 B raw, checks plan overhead amortization). */
+    {
+        int32_t b1[64];
+        int32_t b2[64];
+        for (uint32_t c = 0U; c < 64U; ++c) {
+            b1[c] = (int32_t)((lcg_next(&rng) >> 48U) % 61U) - 30;
+            b2[c] = (int32_t)((lcg_next(&rng) >> 48U) % 61U) - 30;
+        }
+        for (uint32_t r = 0U; r < 32U; ++r) {
+            int32_t a1 = (int32_t)((lcg_next(&rng) >> 48U) % 201U) - 100;
+            int32_t a2 = (int32_t)((lcg_next(&rng) >> 48U) % 141U) - 70;
+            for (uint32_t c = 0U; c < 64U; ++c) {
+                int32_t v = a1 * b1[c] + a2 * b2[c];
+                if (v > 32767) {
+                    v = 32767;
+                }
+                if (v < -32768) {
+                    v = -32768;
+                }
+                buf[r * 64U + c] = (int16_t)v;
+            }
+        }
+        run_e2e_codec_bench("rank2_32x64_clean", buf, 32U, 64U, 128U, true);
+    }
+}
+
 int main(void) {
     test_builtin_and_lean_witness();
     test_roundtrip_stress_and_edges();
     test_energy_compaction_benchmarks();
+    test_e2e_lossless_compression();
 
     if (g_failures != 0) {
         fprintf(stderr, "test_orth_lifting_ring0: %d FAILURES\n", g_failures);
