@@ -41,9 +41,10 @@ INC_HOST := -Iinclude -I$(BUILD) -isystem $(FLOW_DIR)/core -isystem $(FLOW_DIR)/
 AUDITOR_INC := -Iinclude -I$(BUILD) -I$(FLOW_DIR)/core -I$(FLOW_DIR)/sdk
 
 RING0_C_SRCS := src/info_ring0.c src/info_superpos_ring0.c src/info_superpos_ml_ring0.c \
-	src/info_cond_ring0.c
+	src/info_cond_ring0.c src/info_orth_lifting_ring0.c
 RING0_OBJS := $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o \
-	$(BUILD)/info_superpos_ml_ring0.o $(BUILD)/info_cond_ring0.o
+	$(BUILD)/info_superpos_ml_ring0.o $(BUILD)/info_cond_ring0.o \
+	$(BUILD)/info_orth_lifting_ring0.o
 
 HOST_HEADERS := include/info_cond_ring0.h include/info_sheaf.h include/info_bundle.h
 HOST_C_SOURCES := $(HOST_HEADERS) \
@@ -52,13 +53,15 @@ HOST_C_SOURCES := $(HOST_HEADERS) \
 	src/info_bundle_internal.h src/info_bundle.c src/info_bundle_posix.c \
 	tests/test_info_host.c
 C_SOURCES := include/info.h include/info_superpos_ring0.h include/info_superpos_ml_ring0.h \
+	include/info_orth_lifting_ring0.h \
 	src/info_ring0.c src/info_superpos_ring0.c src/info_superpos_ml_ring0.c \
+	src/info_orth_lifting_ring0.c \
 	src/info_decomp_main.c src/info_cert.h src/info_cli.c \
-	tests/test_info_oracle.c $(HOST_C_SOURCES)
+	tests/test_info_oracle.c tests/test_orth_lifting_ring0.c $(HOST_C_SOURCES)
 
-.PHONY: all clean fmt verify-all verify \
+.PHONY: all clean fmt test verify-all verify \
 	gate1-pod-abi gate2-ring0-audit gate3-selftest \
-	gate4-cli-audit gate5-oracle gate7-format host-audit host-test
+	gate4-cli-audit gate5-oracle gate7-format host-audit host-test orth-lifting-test
 
 all: $(BUILD)/libinfo.a $(BUILD)/info $(BUILD)/info_decomp $(BUILD)/libinfo_host.a
 
@@ -85,6 +88,13 @@ $(BUILD)/libinfo.a: $(BUILD)/info_ring0.o $(BUILD)/info_superpos_ring0.o $(BUILD
 $(BUILD)/info_cond_ring0.o: src/info_cond_ring0.c include/info_cond_ring0.h
 	@mkdir -p $(BUILD)
 	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
+
+$(BUILD)/info_orth_lifting_ring0.o: src/info_orth_lifting_ring0.c include/info_orth_lifting_ring0.h
+	@mkdir -p $(BUILD)
+	$(CC) $(C17_RING0_FLAGS) $(INC_RING0) -c $< -o $@
+
+$(BUILD)/test_orth_lifting_ring0: tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o include/info_orth_lifting_ring0.h include/info_unitary_ring0.h
+	$(CC) $(C17_HOST_FLAGS) $(INC_HOST) $(LDFLAGS_STRIP) tests/test_orth_lifting_ring0.c $(BUILD)/info_orth_lifting_ring0.o -o $@
 
 $(BUILD)/info_sheaf.o: src/info_sheaf.c include/info_sheaf.h include/info.h include/info_cond_ring0.h $(FLOW_DIR)/sdk/flow_prim.h
 	@mkdir -p $(BUILD)
@@ -137,6 +147,7 @@ gate2-ring0-audit: $(RING0_OBJS) $(BUILD)/libinfo.a
 	@echo '#include "info_superpos_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	@echo '#include "info_superpos_ml_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	@echo '#include "info_cond_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
+	@echo '#include "info_orth_lifting_ring0.h"' | $(CXX) -std=c++20 -x c++ -fsyntax-only -Wall -Wextra -Werror $(INC_RING0) -
 	@echo "[Gate 2] PASS (0 undef symbols, auditor asm --ring0-gate clean, auditor bug --check-nsw findings=0, C++20 clean)"
 
 gate3-selftest: $(BUILD)/info
@@ -184,8 +195,18 @@ host-test: host-audit $(BUILD)/test_info_host
 	./$(BUILD)/test_info_host
 	@echo "[Host Test] PASS"
 
+orth-lifting-test: $(BUILD)/test_orth_lifting_ring0
+	@echo "[OrthLifting Test] Checking Pure-Init Lean proof (0 .olean) + running C17 test..."
+	$(LEAN) -DwarningAsError=true Info/OrthLiftingRing0.lean
+	./$(BUILD)/test_orth_lifting_ring0
+	@out="$$("$(AUDITOR_BIN)" bug --check-nsw --strict $(AUDITOR_INC) tests/test_orth_lifting_ring0.c)" || exit 1; \
+	printf '%s\n' "$$out" | grep -Eq 'compiled=1 skipped=0 .* findings=0$$' || (echo "ERROR: Auditor NSW check failed on tests/test_orth_lifting_ring0.c: $$out" >&2 && exit 1)
+	@echo "[OrthLifting Test] PASS"
+
+test: gate3-selftest gate5-oracle host-test orth-lifting-test
+
 verify-all: gate1-pod-abi gate2-ring0-audit gate3-selftest \
-	gate4-cli-audit gate5-oracle host-test gate7-format
+	gate4-cli-audit gate5-oracle host-test orth-lifting-test gate7-format
 	@echo "================================================================"
 	@echo "INFO v1.2.0 — ALL ZERO-PYTHON / ZERO-OLEAN GATES PASSED"
 	@echo "================================================================"
