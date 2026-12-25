@@ -375,12 +375,86 @@ static int test_wasm_abi_oracle(void) {
     return 0;
 }
 
+static int test_sroute_vm_and_lift_oracle(void) {
+    /* A. Multi-hop zero-BLR superposed routed VM execution
+     * Single-slot erasure recovers exact integers via nearest-rounding whenever
+     * |slot[e].re|, |slot[e].im| < N/2 = 32. */
+    info_sframe_t sf;
+    info_sframe_t sf_e;
+    if (check(info_sframe_init(&sf, 6U) && info_sroute_bind(&sf, 0U, 9U, 10) &&
+                  info_sroute_bind(&sf, 9U, 2U, 7) && info_sroute_bind(&sf, 2U, 11U, -5) &&
+                  info_sroute_bind(&sf, 11U, 11U, 9),
+              "sroute_vm init & bind")) {
+        return 1;
+    }
+    sf_e = sf;
+    info_sroute_vm_state_t st_clean;
+    if (check(info_sroute_vm_run(&sf, 0U, 8U, false, &st_clean) && st_clean.halted &&
+                  st_clean.steps == 4U && st_clean.terminal_key == 11U && st_clean.reg[0] == 16 &&
+                  st_clean.reg[1] == 10 && st_clean.reg[2] == 5 && st_clean.reg[3] == 0,
+              "sroute_vm clean execution trace")) {
+        return 1;
+    }
+
+    /* B. Single-slot erasure fault tolerance preserves 100% identical VM state */
+    info_sroute_vm_state_t st_erased;
+    if (check(info_sframe_erase_slot(&sf_e, 19U) &&
+                  info_sroute_vm_run(&sf_e, 0U, 8U, true, &st_erased) && st_erased.halted &&
+                  st_erased.steps == st_clean.steps &&
+                  st_erased.terminal_key == st_clean.terminal_key,
+              "sroute_vm erased run completes")) {
+        return 1;
+    }
+    for (int r = 0; r < 8; ++r) {
+        if (check(st_erased.reg[r] == st_clean.reg[r], "sroute_vm erased reg bit-exact")) {
+            return 1;
+        }
+    }
+
+    /* C. Pure additive hot-patch reroutes live graph from node 2 -> 19 (instead of 11) */
+    info_sframe_t sf_p = sf;
+    info_sroute_vm_state_t st_patch;
+    if (check(info_sroute_patch_add(&sf_p, 2U, 8, 5) && info_sroute_bind(&sf_p, 19U, 19U, -11) &&
+                  info_sroute_vm_run(&sf_p, 0U, 8U, false, &st_patch) && st_patch.halted &&
+                  st_patch.terminal_key == 19U && st_patch.reg[2] == 10 && st_patch.reg[0] == -4 &&
+                  st_patch.reg[1] == 10,
+              "sroute_vm additive hot-patch reroute")) {
+        return 1;
+    }
+
+    /* D. Exact-invertible 3-shear integer lifting Givens roundtrip */
+    int32_t orig[16];
+    int32_t work[16];
+    for (int i = 0; i < 16; ++i) {
+        orig[i] = (int32_t)((i * 137) - 900);
+        work[i] = orig[i];
+    }
+    const info_lift_op_t ops[4] = {
+        {0U, 1U, -819, 1575},
+        {2U, 5U, 1200, -2100},
+        {1U, 7U, -500, 980},
+        {3U, 15U, 1696, -2896},
+    };
+    if (check(info_lift_apply_fwd(work, 16U, ops, 4U) && info_lift_apply_inv(work, 16U, ops, 4U),
+              "info_lift_apply fwd/inv")) {
+        return 1;
+    }
+    for (int i = 0; i < 16; ++i) {
+        if (check(work[i] == orig[i], "info_lift exact lossless roundtrip")) {
+            return 1;
+        }
+    }
+
+    printf("  [PASS] O5 sroute_vm (zero-BLR + erasure + additive patch) & lift_givens roundtrip\n");
+    return 0;
+}
+
 int main(void) {
     printf("Running INFO pure-C17 Gate 5 Oracle...\n");
     if (test_inf1_oracle() != 0 || test_inf2_oracle() != 0 || test_superpos_oracle() != 0 ||
-        test_wasm_abi_oracle() != 0) {
+        test_wasm_abi_oracle() != 0 || test_sroute_vm_and_lift_oracle() != 0) {
         return 1;
     }
-    printf("INFO_ORACLE_PASS (4/4)\n");
+    printf("INFO_ORACLE_PASS (5/5)\n");
     return 0;
 }

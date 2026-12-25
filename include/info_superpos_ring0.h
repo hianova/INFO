@@ -134,6 +134,33 @@ size_t info_codebook_encode(const int16_t *samples, size_t n_samples, uint64_t s
 size_t info_codebook_decode(const uint8_t *src, size_t src_len, int16_t *dst,
                             size_t dst_cap_samples);
 
+/* --- 5. Zero-BLR Superposed Routed Execution Engine (info_sroute_vm_*) --- */
+
+typedef struct {
+    int64_t reg[8];
+    uint32_t steps;
+    uint32_t terminal_key;
+    uint32_t patches_applied;
+    bool halted;
+} info_sroute_vm_state_t;
+
+bool info_sroute_patch_add(info_sframe_t *sf, uint32_t key, int32_t delta_next_hop,
+                           int64_t delta_payload);
+bool info_sroute_vm_run(info_sframe_t *sf, uint32_t start_key, uint32_t max_steps,
+                        bool fault_tolerant, info_sroute_vm_state_t *st);
+
+/* --- 6. Exact-Invertible 3-Shear Integer Lifting Givens (info_lift_*) --- */
+
+typedef struct {
+    uint8_t i;
+    uint8_t j;
+    int16_t a_q12;
+    int16_t b_q12;
+} info_lift_op_t;
+
+bool info_lift_apply_fwd(int32_t *vec, uint32_t n, const info_lift_op_t *ops, uint32_t n_ops);
+bool info_lift_apply_inv(int32_t *vec, uint32_t n, const info_lift_op_t *ops, uint32_t n_ops);
+
 #ifdef __cplusplus
 }
 #endif

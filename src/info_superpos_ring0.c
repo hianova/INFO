@@ -1366,3 +1366,163 @@ size_t info_codebook_decode(const uint8_t *src, size_t src_len, int16_t *dst,
     }
     return (size_t)n_samples;
 }
+
+/* ============================================================================
+ * 5. Zero-BLR Superposed Routed Execution Engine (info_sroute_vm_*)
+ * ============================================================================ */
+
+bool info_sroute_patch_add(info_sframe_t *sf, uint32_t key, int32_t delta_next_hop,
+                           int64_t delta_payload) {
+    if (sf == NULL || sf->n == 0U || sf->n > INFO_SFRAME_MAX_N || key >= sf->n) {
+        return false;
+    }
+    flow_gint_t dv = {(int64_t)delta_next_hop, delta_payload};
+    return info_sframe_superpose(sf, key, dv);
+}
+
+bool info_sroute_vm_run(info_sframe_t *sf, uint32_t start_key, uint32_t max_steps,
+                        bool fault_tolerant, info_sroute_vm_state_t *st) {
+    if (sf == NULL || st == NULL || sf->n == 0U || sf->n > INFO_SFRAME_MAX_N ||
+        start_key >= sf->n || max_steps == 0U) {
+        return false;
+    }
+    for (uint32_t r = 0U; r < 8U; ++r) {
+        st->reg[r] = 0;
+    }
+    st->steps = 0U;
+    st->terminal_key = start_key;
+    st->patches_applied = 0U;
+    st->halted = false;
+
+    uint32_t curr = start_key;
+    for (uint32_t step = 0U; step < max_steps; ++step) {
+        flow_gint_t val = {0, 0};
+        int64_t rem = 0;
+        bool ok = fault_tolerant ? info_sframe_project_nearest(sf, curr, &val, &rem)
+                                 : info_sframe_project(sf, curr, &val);
+        if (!ok || val.re < 0 || (uint64_t)val.re >= (uint64_t)sf->n) {
+            return false;
+        }
+        uint32_t next_k = (uint32_t)val.re;
+        int64_t payload = val.im;
+
+        /* Zero-BLR static operator dispatch over 8 Pure-GPR register lanes */
+        switch (curr & 7U) {
+        case 0U:
+            st->reg[0] = flow_u_add_i64(st->reg[0], payload);
+            break;
+        case 1U:
+            st->reg[1] = (int64_t)((uint64_t)st->reg[1] ^ (uint64_t)payload);
+            break;
+        case 2U: {
+            int64_t sum = flow_u_add_i64(st->reg[0], payload);
+            st->reg[2] = flow_u_add_i64(st->reg[2], sum);
+            break;
+        }
+        case 3U: {
+            int64_t t = st->reg[0];
+            st->reg[0] = flow_u_add_i64(st->reg[1], payload);
+            st->reg[1] = t;
+            break;
+        }
+        case 4U:
+            st->reg[4] = flow_u_add_i64(st->reg[4], payload);
+            if (st->reg[0] > payload && next_k != curr) {
+                int32_t delta = (int32_t)curr - (int32_t)next_k;
+                if (info_sroute_patch_add(sf, curr, delta, 0)) {
+                    st->patches_applied++;
+                    next_k = curr;
+                }
+            }
+            break;
+        case 5U:
+            st->reg[5] = flow_u_sub_i64(st->reg[5], payload);
+            break;
+        case 6U:
+            st->reg[6] = (int64_t)(((uint64_t)st->reg[6] << 1U) ^ (uint64_t)payload);
+            break;
+        default:
+            st->reg[7] = flow_u_add_i64(st->reg[7], payload);
+            break;
+        }
+
+        st->steps = step + 1U;
+        if (next_k == curr) {
+            st->terminal_key = curr;
+            st->halted = true;
+            return true;
+        }
+        curr = next_k;
+    }
+    st->terminal_key = curr;
+    st->halted = false;
+    return true;
+}
+
+/* ============================================================================
+ * 6. Exact-Invertible 3-Shear Integer Lifting Givens (info_lift_*)
+ * ============================================================================ */
+
+static inline int64_t sp_mul_q12_shr(int64_t coeff_q12, int64_t x) {
+    flow_u_i128 prod = (flow_u_i128)coeff_q12 * (flow_u_i128)x;
+    /* Pure-GPR floor arithmetic shift right by 12 using unsigned bit-ops */
+    uint64_t lo = (uint64_t)prod;
+    uint64_t hi = (uint64_t)((flow_u_u128)prod >> 64U);
+    uint64_t shifted = (lo >> 12U) | (hi << 52U);
+    return (int64_t)shifted;
+}
+
+bool info_lift_apply_fwd(int32_t *vec, uint32_t n, const info_lift_op_t *ops, uint32_t n_ops) {
+    if (vec == NULL || n == 0U || (n_ops > 0U && ops == NULL)) {
+        return false;
+    }
+    for (uint32_t k = 0U; k < n_ops; ++k) {
+        uint32_t i = (uint32_t)ops[k].i;
+        uint32_t j = (uint32_t)ops[k].j;
+        if (i >= n || j >= n || i == j) {
+            return false;
+        }
+        int64_t x = (int64_t)vec[i];
+        int64_t y = (int64_t)vec[j];
+        int64_t a = (int64_t)ops[k].a_q12;
+        int64_t b = (int64_t)ops[k].b_q12;
+        x = flow_u_add_i64(x, sp_mul_q12_shr(a, y));
+        y = flow_u_add_i64(y, sp_mul_q12_shr(b, x));
+        x = flow_u_add_i64(x, sp_mul_q12_shr(a, y));
+        if (x < (int64_t)INT32_MIN || x > (int64_t)INT32_MAX || y < (int64_t)INT32_MIN ||
+            y > (int64_t)INT32_MAX) {
+            return false;
+        }
+        vec[i] = (int32_t)x;
+        vec[j] = (int32_t)y;
+    }
+    return true;
+}
+
+bool info_lift_apply_inv(int32_t *vec, uint32_t n, const info_lift_op_t *ops, uint32_t n_ops) {
+    if (vec == NULL || n == 0U || (n_ops > 0U && ops == NULL)) {
+        return false;
+    }
+    for (uint32_t step = 0U; step < n_ops; ++step) {
+        uint32_t k = n_ops - 1U - step;
+        uint32_t i = (uint32_t)ops[k].i;
+        uint32_t j = (uint32_t)ops[k].j;
+        if (i >= n || j >= n || i == j) {
+            return false;
+        }
+        int64_t x = (int64_t)vec[i];
+        int64_t y = (int64_t)vec[j];
+        int64_t a = (int64_t)ops[k].a_q12;
+        int64_t b = (int64_t)ops[k].b_q12;
+        x = flow_u_sub_i64(x, sp_mul_q12_shr(a, y));
+        y = flow_u_sub_i64(y, sp_mul_q12_shr(b, x));
+        x = flow_u_sub_i64(x, sp_mul_q12_shr(a, y));
+        if (x < (int64_t)INT32_MIN || x > (int64_t)INT32_MAX || y < (int64_t)INT32_MIN ||
+            y > (int64_t)INT32_MAX) {
+            return false;
+        }
+        vec[i] = (int32_t)x;
+        vec[j] = (int32_t)y;
+    }
+    return true;
+}

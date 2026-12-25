@@ -1524,4 +1524,295 @@ theorem dual_sat_unsat_phase_separation :
     borromeanAndSheaf_every_site_free,
     borromeanAndSheaf_no_global_section⟩⟩
 
+/-! ## Section 10: Degree-2 Polynomial Refutation Certificates (`MC ≥ 1` Separation)
+
+    Section 9 established that linear `MC = 0` XOR-cycle systems admit exact
+    degree-1 `F₂` refutation certificates (`XorRefutationCert`), while
+    `borromeanAndSheaf` (`MC ≥ 1`) breaks `F₂`-affine closure.
+
+    Here we formalize exact **degree-2 `F₂` polynomial refutation certificates**
+    (`Poly2_3` over `Vec 3`, representing polynomials in `F₂[x₀, x₁, x₂] / ⟨xᵢ² - xᵢ⟩`
+    of total degree ≤ 2) and prove:
+      1. `poly2Refutation_implies_unsat` & `checkPoly2Refutation_sound`: any valid
+         `Poly2RefutationCert` deriving `1` proves global UNSAT.
+      2. `borromean_degree2_refutation`: the three quadratic `borromeanPoly`
+         constraints sum directly under `mask := [true, true, true]` to `1`,
+         certifying `¬ ∃ g : Vec 3, GlobalSection borromeanAndSheaf g`!
+      3. `degree1_cannot_represent_borromean`: no degree-≤-1 polynomial agrees
+         with any `borromeanPoly p` on all `Vec 3`, cleanly separating linear
+         (degree-1) from quadratic (degree-2) refutation regimes. -/
+
+/-- Exact multilinear polynomial over `F₂` in 3 Boolean variables of degree ≤ 2:
+    `c ⊕ l0·x0 ⊕ l1·x1 ⊕ l2·x2 ⊕ q01·x0·x1 ⊕ q02·x0·x2 ⊕ q12·x1·x2`. -/
+structure Poly2_3 where
+  c   : Bool
+  l0  : Bool
+  l1  : Bool
+  l2  : Bool
+  q01 : Bool
+  q02 : Bool
+  q12 : Bool
+  deriving DecidableEq, Repr
+
+/-- Zero polynomial `0`. -/
+def zeroPoly2_3 : Poly2_3 :=
+  ⟨false, false, false, false, false, false, false⟩
+
+/-- Constant polynomial `1`. -/
+def onePoly2_3 : Poly2_3 :=
+  ⟨true, false, false, false, false, false, false⟩
+
+/-- Coefficientwise XOR (`+` in `F₂[x₀, x₁, x₂]`). -/
+def xorPoly2_3 (p q : Poly2_3) : Poly2_3 :=
+  ⟨xor p.c q.c, xor p.l0 q.l0, xor p.l1 q.l1, xor p.l2 q.l2,
+   xor p.q01 q.q01, xor p.q02 q.q02, xor p.q12 q.q12⟩
+
+/-- Evaluate a `Poly2_3` at a Boolean assignment `v : Vec 3`. -/
+def evalPoly2_3 (p : Poly2_3) (v : Vec 3) : Bool :=
+  let x0 := v ⟨0, by decide⟩
+  let x1 := v ⟨1, by decide⟩
+  let x2 := v ⟨2, by decide⟩
+  xor
+    (xor (xor p.c (and p.l0 x0)) (xor (and p.l1 x1) (and p.l2 x2)))
+    (xor (xor (and p.q01 (and x0 x1)) (and p.q02 (and x0 x2)))
+         (and p.q12 (and x1 x2)))
+
+/-- Computable test checking whether a `Poly2_3` equals the constant `1`. -/
+def isOnePoly2_3 (p : Poly2_3) : Bool :=
+  p.c && (!p.l0) && (!p.l1) && (!p.l2) && (!p.q01) && (!p.q02) && (!p.q12)
+
+/-- Predicate stating that a `Poly2_3` has degree ≤ 1 (no quadratic terms). -/
+def isDegreeLe1 (p : Poly2_3) : Prop :=
+  p.q01 = false ∧ p.q02 = false ∧ p.q12 = false
+
+theorem evalPoly2_3_zero (v : Vec 3) : evalPoly2_3 zeroPoly2_3 v = false := by
+  unfold evalPoly2_3 zeroPoly2_3
+  simp
+
+theorem evalPoly2_3_one (v : Vec 3) : evalPoly2_3 onePoly2_3 v = true := by
+  unfold evalPoly2_3 onePoly2_3
+  simp
+
+private theorem xor_and_distrib (a b x : Bool) :
+    and (xor a b) x = xor (and a x) (and b x) := by
+  cases a <;> cases b <;> cases x <;> rfl
+
+private theorem xor7_shuffle (a0 a1 a2 a3 a4 a5 a6 b0 b1 b2 b3 b4 b5 b6 : Bool) :
+    xor (xor (xor (xor a0 b0) (xor a1 b1)) (xor (xor a2 b2) (xor a3 b3)))
+        (xor (xor (xor a4 b4) (xor a5 b5)) (xor a6 b6)) =
+    xor (xor (xor (xor a0 a1) (xor a2 a3)) (xor (xor a4 a5) a6))
+        (xor (xor (xor b0 b1) (xor b2 b3)) (xor (xor b4 b5) b6)) := by
+  have hcomm : ∀ x y : Bool, xor x y = xor y x := by decide
+  have hassoc : ∀ x y z : Bool, xor (xor x y) z = xor x (xor y z) := by decide
+  -- Use pairwise cancellation via xor_swap lemmas
+  have hswap4 : ∀ x y z w : Bool, xor (xor x y) (xor z w) = xor (xor x z) (xor y w) := by decide
+  rw [hswap4 a0 b0 a1 b1, hswap4 a2 b2 a3 b3, hswap4 a4 b4 a5 b5]
+  rw [hswap4 (xor a0 a1) (xor b0 b1) (xor a2 a3) (xor b2 b3)]
+  rw [hswap4 (xor a4 a5) (xor b4 b5) a6 b6]
+  rw [hswap4 (xor (xor a0 a1) (xor a2 a3)) (xor (xor b0 b1) (xor b2 b3))
+             (xor (xor a4 a5) a6) (xor (xor b4 b5) b6)]
+
+theorem evalPoly2_3_xor (p q : Poly2_3) (v : Vec 3) :
+    evalPoly2_3 (xorPoly2_3 p q) v = xor (evalPoly2_3 p v) (evalPoly2_3 q v) := by
+  unfold evalPoly2_3 xorPoly2_3
+  dsimp only
+  simp only [xor_and_distrib]
+  exact xor7_shuffle _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+theorem isOnePoly2_3_eq_true_iff (p : Poly2_3) :
+    isOnePoly2_3 p = true ↔ p = onePoly2_3 := by
+  rcases p with ⟨c, l0, l1, l2, q01, q02, q12⟩
+  unfold isOnePoly2_3 onePoly2_3
+  simp only [Bool.and_eq_true, Bool.not_eq_true', Poly2_3.mk.injEq, and_assoc]
+
+/-- Masked XOR linear combination of degree-≤-2 polynomials over `F₂`. -/
+def combinePoly2_3 : List Poly2_3 → List Bool → Poly2_3
+  | p :: ps, true  :: ms => xorPoly2_3 p (combinePoly2_3 ps ms)
+  | _ :: ps, false :: ms => combinePoly2_3 ps ms
+  | _, _                 => zeroPoly2_3
+
+/-- Soundness of masked combination: if every polynomial in `polys` vanishes at
+    `v`, then every masked XOR combination also vanishes at `v`. -/
+theorem combinePoly2_3_sound :
+    ∀ (polys : List Poly2_3) (mask : List Bool) (v : Vec 3),
+      (∀ p ∈ polys, evalPoly2_3 p v = false) →
+      evalPoly2_3 (combinePoly2_3 polys mask) v = false
+  | [], _, v, _ => by
+      simp [combinePoly2_3, evalPoly2_3_zero]
+  | _ :: _, [], v, _ => by
+      simp [combinePoly2_3, evalPoly2_3_zero]
+  | p :: ps, true :: ms, v, h => by
+      simp only [combinePoly2_3, evalPoly2_3_xor]
+      have hp : evalPoly2_3 p v = false := h p (by simp)
+      have hps : evalPoly2_3 (combinePoly2_3 ps ms) v = false :=
+        combinePoly2_3_sound ps ms v (fun q hq => h q (by simp [hq]))
+      rw [hp, hps]; rfl
+  | _ :: ps, false :: ms, v, h =>
+      combinePoly2_3_sound ps ms v (fun q hq => h q (by simp [hq]))
+
+/-- Explicit degree-2 `F₂` refutation certificate proving `1 ∈ span_F₂(polys)`. -/
+structure Poly2RefutationCert (polys : List Poly2_3) where
+  mask   : List Bool
+  len_eq : mask.length = polys.length
+  is_one : combinePoly2_3 polys mask = onePoly2_3
+
+/-- Computable verifier for a candidate degree-2 refutation certificate mask. -/
+def checkPoly2Refutation (polys : List Poly2_3) (mask : List Bool) : Bool :=
+  (mask.length == polys.length) && isOnePoly2_3 (combinePoly2_3 polys mask)
+
+theorem checkPoly2Refutation_sound {polys : List Poly2_3} {mask : List Bool}
+    (h : checkPoly2Refutation polys mask = true) :
+    Nonempty (Poly2RefutationCert polys) := by
+  unfold checkPoly2Refutation at h
+  have hAnd := Bool.and_eq_true _ _ |>.mp h
+  have hLen : mask.length = polys.length := Nat.eq_of_beq_eq_true hAnd.1
+  have hOne : combinePoly2_3 polys mask = onePoly2_3 :=
+    (isOnePoly2_3_eq_true_iff _).mp hAnd.2
+  exact ⟨⟨mask, hLen, hOne⟩⟩
+
+/-- **Soundness of degree-2 refutation certificates**: deriving `1` from a system
+    of quadratic `F₂` polynomials certifies global unsatisfiability. -/
+theorem poly2Refutation_implies_unsat {polys : List Poly2_3}
+    (cert : Poly2RefutationCert polys) :
+    ¬ ∃ v : Vec 3, ∀ p ∈ polys, evalPoly2_3 p v = false := by
+  intro ⟨v, hv⟩
+  have h0 : evalPoly2_3 (combinePoly2_3 polys cert.mask) v = false :=
+    combinePoly2_3_sound polys cert.mask v hv
+  rw [cert.is_one, evalPoly2_3_one] at h0
+  cases h0
+
+/-- Exact degree-2 polynomial encoding of `borromeanPatch p`:
+    `1 ⊕ x_p·x_{p+1} ⊕ x_p·x_{p+2} = 0  ↔  x_p ∧ (x_{p+1} ⊕ x_{p+2}) = true`. -/
+def borromeanPoly (p : Fin 3) : Poly2_3 :=
+  match p.val with
+  | 0 => ⟨true, false, false, false, true, true, false⟩
+  | 1 => ⟨true, false, false, false, true, false, true⟩
+  | _ => ⟨true, false, false, false, false, true, true⟩
+
+/-- List of all three `borromeanAndSheaf` quadratic constraint polynomials. -/
+def borromeanPolys : List Poly2_3 :=
+  [borromeanPoly ⟨0, by decide⟩, borromeanPoly ⟨1, by decide⟩, borromeanPoly ⟨2, by decide⟩]
+
+theorem evalPoly2_3_borromeanPoly_iff (p : Fin 3) (v : Vec 3) :
+    evalPoly2_3 (borromeanPoly p) v = false ↔ borromeanPatch p v = true := by
+  have hx0 : ∀ b : Bool, v ⟨0, by decide⟩ = b → True := fun _ _ => trivial
+  clear hx0
+  revert p
+  refine fin3_cases ?_ ?_ ?_
+  · unfold evalPoly2_3 borromeanPoly borromeanPatch nextFin
+    simp only
+    cases (v ⟨0, by decide⟩) <;> cases (v ⟨1, by decide⟩) <;> cases (v ⟨2, by decide⟩) <;> decide
+  · unfold evalPoly2_3 borromeanPoly borromeanPatch nextFin
+    simp only
+    cases (v ⟨0, by decide⟩) <;> cases (v ⟨1, by decide⟩) <;> cases (v ⟨2, by decide⟩) <;> decide
+  · unfold evalPoly2_3 borromeanPoly borromeanPatch nextFin
+    simp only
+    cases (v ⟨0, by decide⟩) <;> cases (v ⟨1, by decide⟩) <;> cases (v ⟨2, by decide⟩) <;> decide
+
+/-- Explicit degree-2 refutation certificate for `borromeanPolys` (`mask = [true, true, true]`):
+    summing all three quadratic constraints cancels every `xᵢxⱼ` pair and leaves `1`. -/
+def borromean_has_poly2Refutation : Poly2RefutationCert borromeanPolys where
+  mask   := [true, true, true]
+  len_eq := rfl
+  is_one := rfl
+
+theorem borromean_check_poly2Refutation :
+    checkPoly2Refutation borromeanPolys [true, true, true] = true := rfl
+
+/-- Direct soundness corollary proving `borromeanAndSheaf` has no global section
+    solely from its degree-2 refutation certificate! -/
+theorem borromean_unsat_via_poly2Refutation :
+    ¬ ∃ g : Vec 3, GlobalSection borromeanAndSheaf g := by
+  intro ⟨g, hg⟩
+  apply poly2Refutation_implies_unsat borromean_has_poly2Refutation
+  refine ⟨g, fun p hp => ?_⟩
+  simp only [borromeanPolys, List.mem_cons, List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl | rfl
+  · exact (evalPoly2_3_borromeanPoly_iff ⟨0, by decide⟩ g).mpr (hg ⟨0, by decide⟩)
+  · exact (evalPoly2_3_borromeanPoly_iff ⟨1, by decide⟩ g).mpr (hg ⟨1, by decide⟩)
+  · exact (evalPoly2_3_borromeanPoly_iff ⟨2, by decide⟩ g).mpr (hg ⟨2, by decide⟩)
+
+/-- No degree-≤-1 (affine) polynomial agrees with any `borromeanPoly p` on all `Vec 3`. -/
+theorem degree1_cannot_represent_borromean (p : Fin 3) (lin : Poly2_3)
+    (hLin : isDegreeLe1 lin) :
+    ∃ v : Vec 3, evalPoly2_3 lin v ≠ evalPoly2_3 (borromeanPoly p) v := by
+  rcases hLin with ⟨hq01, hq02, hq12⟩
+  let e0 : Vec 3 := fun i => i.val == 0
+  let e1 : Vec 3 := fun i => i.val == 1
+  let e2 : Vec 3 := fun i => i.val == 2
+  let e01 : Vec 3 := fun i => i.val == 0 || i.val == 1
+  let e12 : Vec 3 := fun i => i.val == 1 || i.val == 2
+  let z : Vec 3 := vecZero 3
+  -- Helper: any degree-≤-1 polynomial satisfies the XOR-triple identity
+  -- f(a) ⊕ f(b) ⊕ f(a⊕b) ⊕ f(0) = false
+  have hQuad : ∀ (a b : Vec 3),
+      xor (xor (evalPoly2_3 lin a) (evalPoly2_3 lin b))
+          (xor (evalPoly2_3 lin (fun i => xor (a i) (b i))) (evalPoly2_3 lin z)) = false := by
+    intro a b
+    have hlin_xor : ∀ (l x y : Bool), xor (and l x) (and l y) = and l (xor x y) := by decide
+    have hswap4 : ∀ x y z w : Bool, xor (xor x y) (xor z w) = xor (xor x z) (xor y w) := by decide
+    have hself : ∀ x : Bool, xor x x = false := by decide
+    have hf : ∀ (x0 x1 x2 : Bool),
+        xor (xor (xor lin.c (and lin.l0 x0)) (xor (and lin.l1 x1) (and lin.l2 x2)))
+            (xor (xor (and false (and x0 x1)) (and false (and x0 x2)))
+                 (and false (and x1 x2))) =
+        xor (xor lin.c (and lin.l0 x0)) (xor (and lin.l1 x1) (and lin.l2 x2)) := by
+      intro x0 x1 x2; simp
+    unfold evalPoly2_3 z vecZero
+    dsimp only
+    rw [hq01, hq02, hq12, hf, hf, hf, hf]
+    simp only [Bool.and_false, Bool.xor_false]
+    rw [hswap4 (xor lin.c (and lin.l0 (a ⟨0, by decide⟩)))
+               (xor (and lin.l1 (a ⟨1, by decide⟩)) (and lin.l2 (a ⟨2, by decide⟩)))
+               (xor lin.c (and lin.l0 (b ⟨0, by decide⟩)))
+               (xor (and lin.l1 (b ⟨1, by decide⟩)) (and lin.l2 (b ⟨2, by decide⟩)))]
+    rw [hswap4 lin.c (and lin.l0 (a ⟨0, by decide⟩)) lin.c (and lin.l0 (b ⟨0, by decide⟩))]
+    rw [hswap4 (and lin.l1 (a ⟨1, by decide⟩)) (and lin.l2 (a ⟨2, by decide⟩))
+               (and lin.l1 (b ⟨1, by decide⟩)) (and lin.l2 (b ⟨2, by decide⟩))]
+    rw [hself lin.c, Bool.false_xor, hlin_xor, hlin_xor, hlin_xor]
+    have hfin : ∀ (c s0 s1 s2 : Bool),
+        xor (xor s0 (xor s1 s2)) (xor (xor (xor c s0) (xor s1 s2)) c) = false := by
+      decide
+    exact hfin lin.c _ _ _
+  have hNotAll : ¬ ∀ v : Vec 3, evalPoly2_3 lin v = evalPoly2_3 (borromeanPoly p) v := by
+    revert p hQuad
+    refine fin3_cases ?_ ?_ ?_
+    · intro hQuad hEq
+      have ht := hQuad e0 e1
+      have h01 : (fun i : Fin 3 => xor (e0 i) (e1 i)) = e01 := by
+        funext i; rcases i with ⟨v, hv⟩; match v, hv with | 0, _ => rfl | 1, _ => rfl | 2, _ => rfl
+      rw [h01, hEq e0, hEq e1, hEq e01, hEq z] at ht
+      cases ht
+    · intro hQuad hEq
+      have ht := hQuad e0 e1
+      have h01 : (fun i : Fin 3 => xor (e0 i) (e1 i)) = e01 := by
+        funext i; rcases i with ⟨v, hv⟩; match v, hv with | 0, _ => rfl | 1, _ => rfl | 2, _ => rfl
+      rw [h01, hEq e0, hEq e1, hEq e01, hEq z] at ht
+      cases ht
+    · intro hQuad hEq
+      have ht := hQuad e1 e2
+      have h12 : (fun i : Fin 3 => xor (e1 i) (e2 i)) = e12 := by
+        funext i; rcases i with ⟨v, hv⟩; match v, hv with | 0, _ => rfl | 1, _ => rfl | 2, _ => rfl
+      rw [h12, hEq e1, hEq e2, hEq e12, hEq z] at ht
+      cases ht
+  exact Classical.not_forall.mp hNotAll
+
+/-- **Degree-1 vs Degree-2 Refutation Separation**:
+    Packages the exact step from `MC = 0` (linear degree-1 refutations) to
+    `MC ≥ 1` (`borromeanAndSheaf`, unrepresentable at degree ≤ 1 yet refutable
+    in one step at degree 2 with certificate `[true, true, true]`). -/
+theorem degree1_vs_degree2_refutation_separation :
+    (∀ p : Fin 3, ∀ lin : Poly2_3, isDegreeLe1 lin →
+      ∃ v : Vec 3, evalPoly2_3 lin v ≠ evalPoly2_3 (borromeanPoly p) v) ∧
+    (∀ p : Fin 3, ∀ v : Vec 3,
+      evalPoly2_3 (borromeanPoly p) v = false ↔ borromeanPatch p v = true) ∧
+    checkPoly2Refutation borromeanPolys [true, true, true] = true ∧
+    Nonempty (Poly2RefutationCert borromeanPolys) ∧
+    ¬ ∃ g : Vec 3, GlobalSection borromeanAndSheaf g :=
+  ⟨degree1_cannot_represent_borromean,
+   evalPoly2_3_borromeanPoly_iff,
+   borromean_check_poly2Refutation,
+   ⟨borromean_has_poly2Refutation⟩,
+   borromean_unsat_via_poly2Refutation⟩
+
 end Info.CompressionPhaseTransition
