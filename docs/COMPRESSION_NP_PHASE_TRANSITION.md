@@ -128,7 +128,7 @@ All three formal stages are tied together in a single verified theorem:
   2. **Stage 2 (POD/ASM Skeleton):** For every `SkeletonDecomp Shell (Fin k)`, the boundary evolution is strictly independent of the shell, and any lossless projection `π : Shell × Fin k → Fin r` satisfies `k ≤ r`.
   3. **Stage 3 (`MC ≥ 1` / Sheaf $H^1$ / NP):** `¬ IsF2Affine and2`, `frustratedTriangle` is locally satisfiable with nonzero holonomy and no global section, and `borromeanAndSheaf` is locally and pairwise satisfiable yet admits no global section.
 
-Paired with **`multiplicative_phase_separation`** (`MultiplicativePhase.lean:1830`, private companion), **`feistel_arx6_certified_round_phase_separation`** (`MetaComplexityPhase.lean:664`, private companion), and **`Info.Emergence.emergence_constructive_separation`** (`INFO/Info/Emergence.lean:329`), the boundary between compressible linear/lumpable structure and frustrated NP-emergent constraint systems is formally anchored across algebra, circuit complexity, meta-complexity, sheaf cohomology, and Ring-0 systems implementation.
+Paired with **`Info.Emergence.emergence_constructive_separation`** (`INFO/Info/Emergence.lean:329`) and external circuit/meta-complexity phase-separation theorems, the boundary between compressible linear/lumpable structure and frustrated NP-emergent constraint systems is formally anchored across algebra, circuit complexity, meta-complexity, sheaf cohomology, and Ring-0 systems implementation.
 
 ---
 
